@@ -138,7 +138,7 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
         meta_capi.send_event, "StartCheckup", body.event_id, external_id=body.visitor_id,
         ip=_client_ip(request), user_agent=request.headers.get("user-agent"), fbp=body.fbp, fbc=body.fbc,
         source_url=body.page_url)
-    queue: asyncio.Queue = asyncio.Queue()
+    
 
     async def progress(pct: int, msg: str):
         """Pass the analyzer's progress to the page (if it is still there)."""
