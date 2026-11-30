@@ -151,6 +151,9 @@ class User(Base):
     # Which ad brought this person (copied from their ad check-up when they claim it).
     utm_source = Column(String(100), nullable=True)
     utm_campaign = Column(String(150), nullable=True)
+    # First-touch signup channel used by the admin acquisition report.
+    # facebook_ad | referral | normal_signup
+    acquisition_source = Column(String(32), nullable=False, default="normal_signup", server_default="normal_signup")
 
     # Business profile fields
     company_name = Column(String(255), nullable=True)
@@ -1081,6 +1084,8 @@ class PendingSignup(Base):
     confirm_password_hash = Column(String, nullable=False)
     company_name = Column(String, nullable=True)
     referrer_code = Column(String, nullable=True)
+    utm_source = Column(String(100), nullable=True)
+    utm_campaign = Column(String(150), nullable=True)
     verification_code = Column(String(6), nullable=False)
     code_expires_at = Column(DateTime(timezone=True), nullable=False)
     attempts = Column(Integer, default=0)  # failed verify attempts against this code
@@ -1252,6 +1257,19 @@ class GuestCheckup(Base):
     utm_campaign = Column(String(150), nullable=True)
     claimed_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     claimed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class AcquisitionEvent(Base):
+    """Deduplicated check-up funnel events captured by Lavoo itself."""
+    __tablename__ = "acquisition_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String(100), nullable=False, unique=True, index=True)
+    event_name = Column(String(40), nullable=False, index=True)
+    visitor_id = Column(String(64), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    campaign = Column(String(150), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 

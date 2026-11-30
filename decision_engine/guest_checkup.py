@@ -326,6 +326,19 @@ def claim(db: Session, token: str, user: User) -> int:
     # 4. Remember which ad brought them (only if nothing is recorded yet).
     if not user.utm_source and not user.utm_campaign:
         user.utm_source, user.utm_campaign = row.utm_source, row.utm_campaign
+    # The ad landing page may be the first tagged touch even if the visitor
+    # did not carry its UTMs into the signup form. Preserve referral attribution
+    # when already known; otherwise promote a newly created account from the
+    # tagged check-up that it is claiming.
+    if (
+        user.acquisition_source == "normal_signup"
+        and row.utm_source
+        and row.utm_source.strip().lower() in {"facebook", "fb", "meta", "instagram", "ig"}
+        and user.created_at
+        and row.created_at
+        and user.created_at > row.created_at
+    ):
+        user.acquisition_source = "facebook_ad"
     # 5. Record it in their checkup history as 'guest': visible, but it doesn't
     #    use up a weekly or monthly checkup (it was run before they joined).
     db.add(CheckupUsage(user_id=user.id, created_at=row.created_at or datetime.now(UTC),

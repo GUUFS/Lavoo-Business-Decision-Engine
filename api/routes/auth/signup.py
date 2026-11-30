@@ -19,6 +19,7 @@ from database.pg_connections import get_db
 
 # import the user models for PostgreSQL
 from database.pg_models import User, Referral, PendingSignup
+from api.services.acquisition import signup_source
 
 # import the email function
 from fastapi import BackgroundTasks
@@ -63,6 +64,8 @@ def signup(
     confirm_password: str = Form(...),
     company_name: str = Form(None),
     referrer_code: str = Form(None),
+    utm_source: str = Form(None),
+    utm_campaign: str = Form(None),
     db: Session = Depends(get_db),
 ):
     """
@@ -113,6 +116,8 @@ def signup(
         pending.confirm_password_hash = pwd_context.hash(confirm_password)
         pending.company_name = company_name if company_name else None
         pending.referrer_code = referrer_code_clean
+        pending.utm_source = (utm_source or "")[:100] or None
+        pending.utm_campaign = (utm_campaign or "")[:150] or None
         pending.verification_code = code
         pending.code_expires_at = expires_at
         pending.attempts = 0
@@ -124,6 +129,8 @@ def signup(
             confirm_password_hash=pwd_context.hash(confirm_password),
             company_name=company_name if company_name else None,
             referrer_code=referrer_code_clean,
+            utm_source=(utm_source or "")[:100] or None,
+            utm_campaign=(utm_campaign or "")[:150] or None,
             verification_code=code,
             code_expires_at=expires_at,
         )
@@ -196,6 +203,7 @@ def verify_signup(
     referrer = None
     if pending.referrer_code:
         referrer = db.query(User).filter(User.referral_code == pending.referrer_code).first()
+    came_from_referral_link = referrer is not None
 
     # No referral code at all — auto-assign a staff member from the pool
     # (fairly rotated) so every signup has someone attributed. Rated
@@ -243,6 +251,12 @@ def verify_signup(
         referrer_code=referrer.referral_code if referrer else None,
         company_name=pending.company_name,
         referral_count=waitlist_refcount,
+        acquisition_source=signup_source(
+            pending.referrer_code if came_from_referral_link else None,
+            pending.utm_source,
+        ),
+        utm_source=pending.utm_source,
+        utm_campaign=pending.utm_campaign,
     )
 
     from subscriptions.beta_service import BetaService

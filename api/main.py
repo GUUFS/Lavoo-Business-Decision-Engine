@@ -89,7 +89,7 @@ from subscriptions import paypal, flutterwave, stripe, commissions, stripe_conne
 from emailing import email_service
 
 
-logger.info("✓ Using Neon PostgreSQL database")
+logger.info("✓ Using Railway PostgreSQL database")
 
 
 app = FastAPI(debug=os.getenv("DEBUG", "false").lower() == "true")
@@ -1373,6 +1373,7 @@ def run_heavy_schema_migrations():
                         ADD COLUMN IF NOT EXISTS founding_member_at TIMESTAMPTZ,
                         ADD COLUMN IF NOT EXISTS preferred_currency VARCHAR(3),
                         ADD COLUMN IF NOT EXISTS preferred_plan_tier VARCHAR(20),
+                        ADD COLUMN IF NOT EXISTS acquisition_source VARCHAR(32) NOT NULL DEFAULT 'normal_signup',
                         ADD COLUMN IF NOT EXISTS utm_source VARCHAR(100),
                         ADD COLUMN IF NOT EXISTS utm_campaign VARCHAR(150)
                 """))
@@ -1387,6 +1388,16 @@ def run_heavy_schema_migrations():
                         ADD COLUMN IF NOT EXISTS founding_watch_enabled BOOLEAN DEFAULT FALSE,
                         ADD COLUMN IF NOT EXISTS founding_member_limit INTEGER DEFAULT 500,
                         ADD COLUMN IF NOT EXISTS founding_monthly_ends_at TIMESTAMPTZ
+                """))
+                db.execute(text("""
+                    UPDATE users u SET acquisition_source = 'referral'
+                    WHERE u.acquisition_source = 'normal_signup'
+                      AND EXISTS (SELECT 1 FROM referrals r WHERE r.referred_user_id = u.id AND COALESCE(r.via_staff_pool, FALSE) = FALSE)
+                """))
+                db.execute(text("""
+                    UPDATE users SET acquisition_source = 'facebook_ad'
+                    WHERE acquisition_source = 'normal_signup'
+                      AND LOWER(COALESCE(utm_source, '')) IN ('facebook', 'fb', 'meta', 'instagram', 'ig')
                 """))
                 db.commit()
             except Exception as e:
@@ -2015,6 +2026,25 @@ async def startup_event():
                 _sync_db.execute(text("ALTER TABLE user_mission_steps ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE"))
                 _sync_db.execute(text("UPDATE user_settings SET show_mission_comments_in_community = FALSE WHERE show_mission_comments_in_community IS NULL"))
                 _sync_db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) NOT NULL DEFAULT 'normal_user'"))
+                _sync_db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS acquisition_source VARCHAR(32) NOT NULL DEFAULT 'normal_signup'"))
+                _sync_db.execute(text("ALTER TABLE pending_signups ADD COLUMN IF NOT EXISTS utm_source VARCHAR(100)"))
+                _sync_db.execute(text("ALTER TABLE pending_signups ADD COLUMN IF NOT EXISTS utm_campaign VARCHAR(150)"))
+                _sync_db.execute(text("""
+                    CREATE TABLE IF NOT EXISTS acquisition_events (
+                        id SERIAL PRIMARY KEY,
+                        event_id VARCHAR(100) NOT NULL UNIQUE,
+                        event_name VARCHAR(40) NOT NULL,
+                        visitor_id VARCHAR(64),
+                        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                        campaign VARCHAR(150),
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                    )
+                """))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_created_at ON acquisition_events (created_at)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_event_name ON acquisition_events (event_name)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_visitor_id ON acquisition_events (visitor_id)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_user_id ON acquisition_events (user_id)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_campaign ON acquisition_events (campaign)"))
                 _sync_db.execute(text("ALTER TABLE ai_tools ADD COLUMN IF NOT EXISTS embedding TEXT"))
                 _sync_db.commit()
                 logger.info("✓ Schema columns ensured (background)")
