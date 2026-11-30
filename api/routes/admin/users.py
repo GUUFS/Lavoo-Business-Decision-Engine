@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, or_
 from datetime import datetime, timedelta, timezone
 
 from database.pg_connections import get_db
-from database.pg_models import User, Subscriptions, BusinessAnalysis
+from database.pg_models import User, Subscriptions, BusinessAnalysis, GuestCheckup, AcquisitionEvent
 from api.routes.dependencies import admin_required
 
 router = APIRouter(prefix="/control/users", tags=["admin-users"])
@@ -158,6 +158,81 @@ async def get_user_stats(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/acquisition/funnel")
+async def get_acquisition_funnel(
+    days: int = Query(30, ge=1, le=365),
+    current_user: User = Depends(admin_required),
+    db: Session = Depends(get_db),
+):
+    """Unique people at each completed step of the check-up acquisition path."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    campaign_people: dict[str, dict[str, set[str]]] = {}
+    totals: dict[str, set[str]] = {
+        "landing_page_opened": set(),
+        "checkup_accepted": set(),
+        "analysis_completed": set(),
+        "result_viewed": set(),
+        "signup_gate_viewed": set(),
+        "registered_from_ad": set(),
+    }
+
+    def add(stage: str, campaign: str | None, person: str) -> None:
+        totals[stage].add(person)
+        label = campaign or "Unattributed"
+        campaign_people.setdefault(label, {}).setdefault(stage, set()).add(person)
+
+    tracked_names = {"ViewContent", "ViewResult", "ViewGate", "CompleteRegistration"}
+    tracked_rows = db.query(AcquisitionEvent).filter(
+        AcquisitionEvent.created_at >= since,
+        AcquisitionEvent.event_name.in_(tracked_names),
+    ).all()
+    stage_by_event = {
+        "ViewContent": "landing_page_opened",
+        "ViewResult": "result_viewed",
+        "ViewGate": "signup_gate_viewed",
+        "CompleteRegistration": "registered_from_ad",
+    }
+    for row in tracked_rows:
+        if row.event_name == "CompleteRegistration" and row.user_id:
+            person = f"user:{row.user_id}"
+        else:
+            person = f"visitor:{row.visitor_id}" if row.visitor_id else f"event:{row.event_id}"
+        add(stage_by_event[row.event_name], row.campaign, person)
+
+    checkups = db.query(GuestCheckup).filter(GuestCheckup.created_at >= since).all()
+    for row in checkups:
+        person = f"visitor:{row.visitor_id}" if row.visitor_id else f"checkup:{row.id}"
+        add("checkup_accepted", row.utm_campaign, person)
+        if row.status in ("completed", "claimed") and row.analysis_id:
+            add("analysis_completed", row.utm_campaign, person)
+
+    source_counts = dict(
+        db.query(User.acquisition_source, func.count(User.id))
+        .filter(User.created_at >= since)
+        .group_by(User.acquisition_source)
+        .all()
+    )
+    campaign_rows = [
+        {"campaign": name, **{stage: len(people) for stage, people in stages.items()}}
+        for name, stages in campaign_people.items()
+    ]
+    campaign_rows.sort(key=lambda row: row.get("registered_from_ad", 0), reverse=True)
+
+    return {
+        "days": days,
+        "from": since.isoformat(),
+        "to": datetime.now(timezone.utc).isoformat(),
+        "stages": {name: len(people) for name, people in totals.items()},
+        "campaigns": campaign_rows,
+        "signup_sources": {
+            "facebook_ad": int(source_counts.get("facebook_ad", 0)),
+            "referral": int(source_counts.get("referral", 0)),
+            "normal_signup": int(source_counts.get("normal_signup", 0)),
+        },
+        "ad_delivery_note": "Reach and impressions are reported by Meta Ads Manager; the website cannot observe ad impressions.",
+    }
+
+
 # ── List route (empty string = /control/users) ────────────────────────────────
 @router.get("")
 async def get_users(
@@ -260,6 +335,8 @@ async def get_users(
                     "is_active": user.is_active,
                     "created_at": user.created_at.isoformat() if user.created_at else None,
                     "joinDate": user.created_at.strftime("%Y-%m-%d") if user.created_at else None,
+                    "acquisition_source": user.acquisition_source or "normal_signup",
+                    "utm_campaign": user.utm_campaign,
                     "lastActive": last_active,
                     "last_active": last_active,
                     "analyses": analysis_count,
@@ -356,6 +433,9 @@ async def get_user_details(
         "insight_read_chops": user.insight_reading_chops or 0,
         "insight_share_chops": user.insight_sharing_chops or 0,
         "referral_code": user.referral_code,
+        "acquisition_source": user.acquisition_source or "normal_signup",
+        "utm_source": user.utm_source,
+        "utm_campaign": user.utm_campaign,
         "total_referrals": user.referral_count or 0,
         "referred_users": referral_names,
         "referred_by": referred_by,

@@ -19,6 +19,7 @@ full plan can't be read before signup.
 import asyncio
 import json
 import logging
+from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -28,6 +29,7 @@ from sqlalchemy.orm import Session
 from api.routes.auth.login import get_current_user
 from database.pg_connections import get_db
 from database.pg_models import BusinessAnalysis
+from api.services.acquisition import record_event
 from decision_engine import guest_checkup
 from services import meta_capi
 
@@ -52,8 +54,8 @@ class GuestCheckupRequest(BaseModel):
 class ClaimRequest(BaseModel):
     """The secret code the browser kept through signup."""
     token: str = Field(..., min_length=10, max_length=64)
-    # For the Meta CompleteRegistration event.
     event_id: str | None = Field(None, max_length=100)
+    visitor_id: str | None = Field(None, max_length=64)
     fbp: str | None = Field(None, max_length=200)
     fbc: str | None = Field(None, max_length=300)
 
@@ -70,6 +72,7 @@ class TrackRequest(BaseModel):
     event_id: str = Field(..., max_length=100)
     page_url: str | None = Field(None, max_length=1000)
     visitor_id: str | None = Field(None, max_length=64)
+    campaign: str | None = Field(None, max_length=150)
     fbp: str | None = Field(None, max_length=200)
     fbc: str | None = Field(None, max_length=300)
 
@@ -128,6 +131,8 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
     # Read these now, while the session still holds the row: once the answer
     # starts streaming, the row object can no longer be read or saved.
     checkup_id, token = row.id, row.token
+    record_event(db, event_id=body.event_id, event_name="StartCheckup",
+                 visitor_id=body.visitor_id, campaign=body.utm_campaign)
     # 2. Tell Meta from the server too that a check-up started (same id as the browser's).
     background_tasks.add_task(
         meta_capi.send_event, "StartCheckup", body.event_id, external_id=body.visitor_id,
@@ -156,7 +161,22 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
                                                             progress_callback=progress,
                                                             preview_callback=preview)
             analysis_id = result["data"].get("analysis_id")
+            if not analysis_id:
+                raise RuntimeError("Analysis completed without a saved analysis id")
             guest_checkup.finish(task_db, checkup_id, analysis_id=analysis_id)
+            completion_event_id = f"{body.event_id}:complete" if body.event_id else str(uuid4())
+            record_event(
+                task_db, event_id=completion_event_id, event_name="CompleteAnalysis",
+                visitor_id=body.visitor_id, campaign=body.utm_campaign,
+            )
+            # The stream may already be closed by the time a long analysis
+            # completes, so this send must outlive the request's BackgroundTasks.
+            _keep_running(asyncio.to_thread(
+                meta_capi.send_event, "CompleteAnalysis", completion_event_id,
+                external_id=body.visitor_id, ip=_client_ip(request),
+                user_agent=request.headers.get("user-agent"), fbp=body.fbp, fbc=body.fbc,
+                source_url=body.page_url, custom_data={"content_name": "check-up"},
+            ))
             # 3a. Only the teaser goes back to the page (unless the early one already did).
             if not shown["teaser"]:
                 analysis = task_db.get(BusinessAnalysis, analysis_id)
@@ -233,14 +253,41 @@ def get_checkup(token: str, db: Session = Depends(get_db)):
 def claim_checkup(body: ClaimRequest, request: Request, background_tasks: BackgroundTasks,
                   current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     """After signup/login: the user becomes the owner and gets the analysis id to open."""
+    # Resolve the check-up before claiming so a fast signup while the result is
+    # still saving is handled the same way as guest_checkup.claim().
+    guest_row = guest_checkup.wait_until_finished(db, body.token)
+    # A CompleteRegistration is valid only for the first claim by a newly
+    # created account. Existing logins and repeated claims must not count.
+    first_claim_by_new_account = bool(
+        guest_row
+        and guest_row.status == "completed"
+        and guest_row.created_at
+        and current_user.created_at
+        and current_user.created_at > guest_row.created_at
+    )
     # 1. Hand the analysis over.
     analysis_id = guest_checkup.claim(db, body.token, current_user)
-    # 2. Tell Meta from the server that an ad visitor created their account.
-    background_tasks.add_task(
-        meta_capi.send_event, "CompleteRegistration", body.event_id, email=current_user.email,
-        external_id=current_user.id, ip=_client_ip(request), user_agent=request.headers.get("user-agent"),
-        fbp=body.fbp, fbc=body.fbc, custom_data={"content_name": "check-up"})
-    return {"success": True, "data": {"analysis_id": analysis_id}}
+    # guest_checkup.claim() can fill missing ad attribution from the saved
+    # UTM tags. Count the registration only after that source is resolved.
+    registration_completed = bool(
+        first_claim_by_new_account
+        and current_user.acquisition_source == "facebook_ad"
+    )
+    # 2. Count an actual new account, not a returning user who logs in to claim.
+    if registration_completed:
+        record_event(
+            db, event_id=body.event_id, event_name="CompleteRegistration",
+            visitor_id=body.visitor_id, user_id=current_user.id,
+            campaign=guest_row.utm_campaign if guest_row else None,
+        )
+        background_tasks.add_task(
+            meta_capi.send_event, "CompleteRegistration", body.event_id, email=current_user.email,
+            external_id=current_user.id, ip=_client_ip(request), user_agent=request.headers.get("user-agent"),
+            fbp=body.fbp, fbc=body.fbc, custom_data={"content_name": "check-up"})
+    return {"success": True, "data": {
+        "analysis_id": analysis_id,
+        "registration_completed": registration_completed,
+    }}
 
 
 @router.post("/failure")
@@ -252,12 +299,17 @@ def report_failure(body: FailureReport, db: Session = Depends(get_db)):
 
 
 @router.post("/track")
-def track_event(body: TrackRequest, request: Request, background_tasks: BackgroundTasks):
+def track_event(body: TrackRequest, request: Request, background_tasks: BackgroundTasks,
+                db: Session = Depends(get_db)):
     """Send one of the page's Meta Pixel events from the server as well, so
     ad blockers don't hide it. Only the ad page's events are accepted."""
     # 1. Only the known events (nobody can send made-up ones).
     if body.event not in meta_capi.BROWSER_EVENTS:
         raise HTTPException(status_code=400, detail="Unknown event.")
+    record_event(
+        db, event_id=body.event_id, event_name=body.event,
+        visitor_id=body.visitor_id, campaign=body.campaign,
+    )
     # 2. Send it in the background (the page doesn't wait for Meta).
     background_tasks.add_task(
         meta_capi.send_event, body.event, body.event_id, external_id=body.visitor_id,

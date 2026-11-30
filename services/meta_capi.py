@@ -8,10 +8,11 @@ sides, so Meta counts it once.
 
 Events (from the ad brief):
   ViewContent           landing page opens            (browser, relayed here)
-  StartCheckup          "Run my free check-up" tapped (browser + server)
+  StartCheckup          server accepted a check-up request (browser + server)
+  CompleteAnalysis      analysis saved successfully (server)
   ViewResult            the result page shows         (browser, relayed here)
   ViewGate              the sign-up card shows        (browser, relayed here)
-  CompleteRegistration  they create their account     (server, on claim)
+  CompleteRegistration  a new account claims the check-up (server, on first claim)
   Purchase              a Flutterwave payment succeeds (server)
 
 Does nothing unless META_PIXEL_ID and META_CAPI_TOKEN are set. Never raises:

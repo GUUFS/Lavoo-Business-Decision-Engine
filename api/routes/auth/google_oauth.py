@@ -29,6 +29,7 @@ from api.routes.auth.login import create_access_token, get_effective_role
 from api.routes.auth.signup import pwd_context, generate_referral_code
 from api.services.streak_service import update_login_streak
 from api.services.notification_service import NotificationService
+from api.services.acquisition import signup_source
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,11 @@ GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 
 
 @router.get("/login")
-async def google_login(ref: Optional[str] = Query(None)):
+async def google_login(
+    ref: Optional[str] = Query(None),
+    utm_source: Optional[str] = Query(None),
+    utm_campaign: Optional[str] = Query(None),
+):
     """
     Initiate Google OAuth flow.
     
@@ -86,9 +91,17 @@ async def google_login(ref: Optional[str] = Query(None)):
         "prompt": "consent",
     }
     
-    # Add referral code to state if provided
+    # Keep referral and campaign attribution through Google's round trip.
+    state_values = {}
     if ref:
-        params["state"] = f"ref={ref}"
+        state_values["ref"] = ref
+    if utm_source:
+        state_values["utm_source"] = utm_source[:100]
+    if utm_campaign:
+        state_values["utm_campaign"] = utm_campaign[:150]
+    if state_values:
+        from urllib.parse import urlencode as _urlencode
+        params["state"] = _urlencode(state_values)
     
     # Construct authorization URL. urlencode (not raw f-string interpolation)
     # so "openid email profile" becomes openid+email+profile / %20-encoded —
@@ -126,9 +139,11 @@ async def google_callback(
     
     try:
         # Extract referral code from state if present
-        referral_code = None
-        if state and "ref=" in state:
-            referral_code = state.split("ref=")[1].split("&")[0]
+        from urllib.parse import parse_qs
+        state_values = parse_qs(state or "", keep_blank_values=False)
+        referral_code = (state_values.get("ref") or [None])[0]
+        utm_source = (state_values.get("utm_source") or [None])[0]
+        utm_campaign = (state_values.get("utm_campaign") or [None])[0]
         
         # Exchange authorization code for access token
         async with httpx.AsyncClient() as client:
@@ -204,6 +219,7 @@ async def google_callback(
                 referrer = None
                 if referral_code:
                     referrer = db.query(User).filter(User.referral_code == referral_code).first()
+                came_from_referral_link = referrer is not None
 
                 # No referral code at all — auto-assign a staff member from
                 # the pool. Same logic and rate treatment as manual signup;
@@ -225,6 +241,12 @@ async def google_callback(
                     is_active=True,
                     created_at=datetime.now(timezone.utc),
                     last_login=datetime.now(timezone.utc),
+                    acquisition_source=signup_source(
+                        referral_code if came_from_referral_link else None,
+                        utm_source,
+                    ),
+                    utm_source=(utm_source or "")[:100] or None,
+                    utm_campaign=(utm_campaign or "")[:150] or None,
                 )
 
                 from subscriptions.beta_service import BetaService
