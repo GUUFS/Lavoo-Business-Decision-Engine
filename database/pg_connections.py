@@ -135,7 +135,11 @@ except Exception as e:
         print(" Then restart your backend.")
 
     print(f"Error: {e}")
-    print(f"URL format: {DATABASE_URL.split('@')[0]}@***")
+    # Never print the credential-bearing portion of a database URL. The
+    # username can also be sensitive, so only report its scheme and host.
+    from urllib.parse import urlparse
+    _failed_url = urlparse(DATABASE_URL)
+    print(f"Database target: scheme={_failed_url.scheme or 'unknown'}, host={_failed_url.hostname or 'unknown'}")
     sys.exit(1)
 
 # Create SessionLocal class for database sessions

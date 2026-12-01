@@ -7,7 +7,7 @@ I've created the SQL file for you at: `scripts/sync_referral_counts.sql`
 Run this command in your terminal:
 
 ```bash
-psql "postgresql://neondb_owner:npg_syBmqr5twj4K@ep-crimson-bush-abi04jqe-pooler.eu-west-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require" -f scripts/sync_referral_counts.sql
+psql "<DATABASE_URL_REDACTED>" -f scripts/sync_referral_counts.sql
 ```
 
 ## Option 2: Using the bash script
