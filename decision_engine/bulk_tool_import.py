@@ -173,13 +173,15 @@ async def fill_one(row: dict, analyzer, client: httpx.AsyncClient) -> dict:
     return result
 
 
-async def fill(limit: int | None = None) -> dict:
-    """Step 1 for every candidate whose website opened and isn't done yet."""
+async def fill(limit: int | None = None, batch: str | None = None) -> dict:
+    """Step 1 for every candidate whose website opened and isn't done yet
+    (only the given batch, e.g. "R2", when one is named)."""
     from decision_engine.agentic_analyzer import create_analyzer
 
     # 1. What is left to do.
     results = load_results()
-    todo = [r for r in load_candidates() if r["check"] == "ok" and r["name"] not in results]
+    todo = [r for r in load_candidates() if r["check"] == "ok" and r["name"] not in results
+            and (not batch or r.get("batch") == batch)]
     if limit:
         todo = todo[:limit]
     print(f"{len(results)} already done, {len(todo)} to fill now")
@@ -348,12 +350,14 @@ def main() -> None:
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser(description="Bulk-import the reviewed tool candidates.")
     sub = parser.add_subparsers(dest="step", required=True)
-    sub.add_parser("fill").add_argument("--limit", type=int, default=None)
+    fill_args = sub.add_parser("fill")
+    fill_args.add_argument("--limit", type=int, default=None)
+    fill_args.add_argument("--batch", default=None, help='only this batch of the candidates file, e.g. "R2"')
     sub.add_parser("report")
     sub.add_parser("insert").add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if args.step == "fill":
-        asyncio.run(fill(args.limit))
+        asyncio.run(fill(args.limit, args.batch))
         report()
     elif args.step == "report":
         report()
