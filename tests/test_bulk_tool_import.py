@@ -36,8 +36,8 @@ def files(tmp_path, monkeypatch):
         "1,Acme Books,https://acme.example,Accounting & Bookkeeping,accounting,yes,ok,200,https://acme.example\n"
         "2,Gone Tool,https://gone.example,CRM & Sales Tools,crm,yes,unreachable: ConnectError,,\n",
         encoding="utf-8")
-    # 3. No embedding model in tests.
-    monkeypatch.setattr(bti.td, "_embedding_for", lambda cols: None)
+    # 3. No embedding model in tests: a fixed 384-number vector instead.
+    monkeypatch.setattr(bti.td, "_embedding_for", lambda cols: "[" + ",".join(["0.1"] * 384) + "]")
     return tmp_path
 
 
@@ -47,7 +47,8 @@ def _fill_with(monkeypatch, page_text: str, fields: dict) -> dict:
         # The home page has the text; /pricing doesn't exist.
         if url.endswith("/pricing"):
             raise ValueError("404")
-        return {"url": url, "title": "Acme", "text": page_text}
+        # Padded past MIN_PAGE_CHARS so only the words matter.
+        return {"url": url, "title": "Acme", "text": page_text + " ." * 300}
 
     async def fake_llm(analyzer, prompt, max_tokens=1400):
         return fields
@@ -88,6 +89,9 @@ def test_insert_adds_only_new_ready_tools(db, files, monkeypatch):
     tool = db.query(AITool).filter(AITool.name == "Acme Books").one()
     assert tool.source == "bulk_import" and tool.ratings == 0.0
     assert json.loads(tool.key_features)[0].startswith("Invoices")
+    # The embedding was saved as a real vector.
+    from sqlalchemy import text
+    assert db.execute(text("SELECT vector_dims(embedding) FROM ai_tools WHERE id = :id"), {"id": tool.id}).scalar() == 384
     # 4. Running again skips it as a duplicate.
     again = bti.insert(db, apply=True)
     assert again["added"] == [] and again["skipped"][0][1] == "the catalog already has this name"
