@@ -394,14 +394,48 @@ def test_the_page_can_report_a_failure(db):
     assert db.query(CheckupFailure).filter_by(source="browser", visitor_id="v-page").count() == 1
 
 
-def test_only_the_ad_pages_events_are_relayed_to_meta():
+def _track(db, event, event_id):
+    """POST /api/public/checkup/track; returns the background tasks it queued (Meta sends)."""
     request = Request({"type": "http", "method": "POST", "path": "/", "headers": [], "client": ("9.9.9.9", 1)})
     tasks = BackgroundTasks()
-    public_checkup.track_event(public_checkup.TrackRequest(event="ViewGate", event_id="e-1"), request, tasks)
-    assert len(tasks.tasks) == 1
+    public_checkup.track_event(public_checkup.TrackRequest(event=event, event_id=event_id), request, tasks, db)
+    return tasks.tasks
+
+
+def test_only_the_ad_pages_events_are_relayed_to_meta(db):
+    assert len(_track(db, "ViewGate", "e-1")) == 1
     with pytest.raises(HTTPException) as refused:
-        public_checkup.track_event(public_checkup.TrackRequest(event="Purchase", event_id="e-2"), request, tasks)
+        _track(db, "Purchase", "e-2")
     assert refused.value.status_code == 400
+
+
+def test_page_opened_is_saved_but_never_sent_to_meta(db):
+    """LandingOpen is for our admin funnel only (Meta gets PageView instead)."""
+    from database.pg_models import AcquisitionEvent
+    assert _track(db, "LandingOpen", "open-1") == []
+    assert db.query(AcquisitionEvent).filter_by(event_id="open-1", event_name="LandingOpen").count() == 1
+
+
+def test_the_same_result_view_reaches_meta_once(db):
+    """ViewResult's id comes from the check-up token: a refresh sends the same
+    id, which is saved once and sent to Meta once."""
+    assert len(_track(db, "ViewResult", "ViewResult-tok-1")) == 1
+    assert _track(db, "ViewResult", "ViewResult-tok-1") == []
+
+
+def test_funnel_counts_opened_and_engaged_visitors(db):
+    """A new ViewContent means the visitor engaged; LandingOpen means opened."""
+    from api.routes.admin.users import get_acquisition_funnel
+    from database.pg_models import AcquisitionEvent
+    db.add_all([
+        AcquisitionEvent(event_id="o-1", event_name="LandingOpen", visitor_id="v-a"),
+        AcquisitionEvent(event_id="o-2", event_name="LandingOpen", visitor_id="v-b"),
+        AcquisitionEvent(event_id="c-1", event_name="ViewContent", visitor_id="v-a"),
+    ])
+    db.flush()
+    stages = asyncio.run(get_acquisition_funnel(days=1, current_user=None, db=db))["stages"]
+    assert stages["landing_page_opened"] >= 2
+    assert stages["landing_page_engaged"] >= 1
 
 
 def test_meta_events_do_nothing_until_set_up(monkeypatch):

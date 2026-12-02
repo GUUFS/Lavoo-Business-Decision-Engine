@@ -138,7 +138,8 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
         meta_capi.send_event, "StartCheckup", body.event_id, external_id=body.visitor_id,
         ip=_client_ip(request), user_agent=request.headers.get("user-agent"), fbp=body.fbp, fbc=body.fbc,
         source_url=body.page_url)
-    
+    # The page's events (progress, result, error), passed from the analysis to the stream.
+    queue: asyncio.Queue = asyncio.Queue()
 
     async def progress(pct: int, msg: str):
         """Pass the analyzer's progress to the page (if it is still there)."""
@@ -304,13 +305,17 @@ def track_event(body: TrackRequest, request: Request, background_tasks: Backgrou
     """Send one of the page's Meta Pixel events from the server as well, so
     ad blockers don't hide it. Only the ad page's events are accepted."""
     # 1. Only the known events (nobody can send made-up ones).
-    if body.event not in meta_capi.BROWSER_EVENTS:
+    if body.event not in meta_capi.BROWSER_EVENTS | meta_capi.SERVER_ONLY_EVENTS:
         raise HTTPException(status_code=400, detail="Unknown event.")
-    record_event(
+    # 2. Saved once per event id (a repeat with the same id is ignored).
+    is_new = record_event(
         db, event_id=body.event_id, event_name=body.event,
         visitor_id=body.visitor_id, campaign=body.campaign,
     )
-    # 2. Send it in the background (the page doesn't wait for Meta).
+    # 3. Our-funnel-only events, and repeats, go no further.
+    if body.event in meta_capi.SERVER_ONLY_EVENTS or not is_new:
+        return {"success": True}
+    # 4. Send it to Meta in the background (the page doesn't wait for Meta).
     background_tasks.add_task(
         meta_capi.send_event, body.event, body.event_id, external_id=body.visitor_id,
         ip=_client_ip(request), user_agent=request.headers.get("user-agent"), fbp=body.fbp, fbc=body.fbc,

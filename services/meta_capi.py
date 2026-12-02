@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 GRAPH_VERSION = "v21.0"
 # The only events the public relay accepts (so nobody can send made-up ones).
 BROWSER_EVENTS = {"ViewContent", "StartCheckup", "ViewResult", "ViewGate"}
+# Events the page sends for our own funnel only: saved, never sent to Meta
+# (LandingOpen = the page opened; Meta already gets PageView from the Pixel).
+SERVER_ONLY_EVENTS = {"LandingOpen"}
 
 
 def _sha256(value: str | None) -> str | None:
