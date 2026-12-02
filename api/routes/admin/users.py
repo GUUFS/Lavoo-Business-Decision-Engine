@@ -9,6 +9,10 @@ from api.routes.dependencies import admin_required
 
 router = APIRouter(prefix="/control/users", tags=["admin-users"])
 
+# From this day the check-up page sends ViewContent only when a visitor engages
+# (scrolls halfway or uses the form); before it, ViewContent meant "opened".
+ENGAGED_SINCE = datetime(2026, 12, 2, tzinfo=timezone.utc)
+
 import logging
 
 logger = logging.getLogger(__name__)
@@ -169,6 +173,7 @@ async def get_acquisition_funnel(
     campaign_people: dict[str, dict[str, set[str]]] = {}
     totals: dict[str, set[str]] = {
         "landing_page_opened": set(),
+        "landing_page_engaged": set(),
         "checkup_accepted": set(),
         "analysis_completed": set(),
         "result_viewed": set(),
@@ -181,12 +186,16 @@ async def get_acquisition_funnel(
         label = campaign or "Unattributed"
         campaign_people.setdefault(label, {}).setdefault(stage, set()).add(person)
 
-    tracked_names = {"ViewContent", "ViewResult", "ViewGate", "CompleteRegistration"}
+    # LandingOpen = the page opened. ViewContent = the visitor engaged (scrolled
+    # halfway or used the form); before ENGAGED_SINCE it fired on every open, so
+    # older ViewContent rows count as "opened" only.
+    tracked_names = {"LandingOpen", "ViewContent", "ViewResult", "ViewGate", "CompleteRegistration"}
     tracked_rows = db.query(AcquisitionEvent).filter(
         AcquisitionEvent.created_at >= since,
         AcquisitionEvent.event_name.in_(tracked_names),
     ).all()
     stage_by_event = {
+        "LandingOpen": "landing_page_opened",
         "ViewContent": "landing_page_opened",
         "ViewResult": "result_viewed",
         "ViewGate": "signup_gate_viewed",
@@ -198,6 +207,10 @@ async def get_acquisition_funnel(
         else:
             person = f"visitor:{row.visitor_id}" if row.visitor_id else f"event:{row.event_id}"
         add(stage_by_event[row.event_name], row.campaign, person)
+        # A ViewContent from ENGAGED_SINCE on also means the visitor engaged.
+        created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+        if row.event_name == "ViewContent" and created >= ENGAGED_SINCE:
+            add("landing_page_engaged", row.campaign, person)
 
     checkups = db.query(GuestCheckup).filter(GuestCheckup.created_at >= since).all()
     for row in checkups:
