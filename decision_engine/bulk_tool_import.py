@@ -57,6 +57,7 @@ RESULTS_JSON = DATA_DIR / "tool_import_results.json"
 REPORT_HTML = DATA_DIR / "tool_import_report.html"
 SOURCE = "bulk_import"
 CONCURRENCY = 6          # websites read and LLM calls made at the same time
+MIN_PAGE_CHARS = 500     # less website text than this: a person checks it
 # Many vendor sites refuse unknown clients, so this reads them like a browser.
 BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124 Safari/537.36")
@@ -110,6 +111,9 @@ def quality_problems(page: dict, name: str, fields: dict) -> list[str]:
     # 1. The page must be about this tool.
     if not td._mentions(page, name):
         problems.append("the website text doesn't name the tool")
+    # 1b. Too little text to fill the columns from (a sign-in or script-only page).
+    if len(page.get("text") or "") < MIN_PAGE_CHARS:
+        problems.append(f"the website gave only {len(page.get('text') or '')} characters of text")
     # 2. It must be a software product.
     if not fields.get("is_business_software", False):
         problems.append(f"not business software: {fields.get('reject_reason') or 'no reason given'}")
@@ -254,11 +258,14 @@ def insert(db, apply: bool = False) -> dict:
     apply is True. Returns {"added": [...], "skipped": [(name, why), ...]}."""
     from database.pg_models import AITool
 
-    # 1. What the catalog already has.
+    # 1. What the catalog already has (then end that read, so no
+    #    connection sits idle while the embeddings are computed).
     existing = db.query(AITool.name, AITool.url).all()
+    db.rollback()
     names = {name_key(n) for n, _ in existing}
     urls = {url_key(u) for _, u in existing if u}
     added, skipped = [], []
+    rows = []   # (row values, its embedding), written together at the end
     for res in sorted(load_results().values(), key=lambda r: r["name"]):
         if res["status"] != "ready":
             continue
@@ -272,11 +279,12 @@ def insert(db, apply: bool = False) -> dict:
         added.append(name)
         if not apply:
             continue
-        # 3. The row, in the catalog's own formats, with its embedding.
+        # 3. The row in the catalog's own formats, and its embedding
+        #    (computed now, before any write).
         columns = {"description": res["description"],
                    "key_features": json.dumps(res["key_features"]),
                    "who_should_use": json.dumps(res["who_should_use"])}
-        tool = AITool(
+        values = dict(
             name=name, url=res["url"], description=res["description"], summary=res.get("summary", ""),
             main_category=res["main_category"], sub_category=res["sub_category"],
             ai_categories=json.dumps(res.get("ai_categories", [])), pricing=res.get("pricing"),
@@ -286,10 +294,21 @@ def insert(db, apply: bool = False) -> dict:
             compatibility_integration=json.dumps(res.get("compatibility_integration", [])),
             source=SOURCE,
         )
-        tool.embedding = td._embedding_for(columns)
-        db.add(tool)
-    # 4. One commit for the whole batch.
+        rows.append((values, td._embedding_for(columns)))
+    # 4. The writes, quickly, in one transaction (a failure adds nothing).
+    #    Each row is saved on its own: a batched insert fails on the untyped
+    #    embedding column ("Can't generate DDL for NullType"). The embedding
+    #    goes in as the "[0.1,...]" text the column holds (live it is text;
+    #    a vector column takes the same text).
     if apply:
+        from sqlalchemy import text
+
+        for values, vector in rows:
+            tool = AITool(**values)
+            db.add(tool)
+            db.flush()
+            if vector:
+                db.execute(text("UPDATE ai_tools SET embedding = :v WHERE id = :id"), {"v": vector, "id": tool.id})
         db.commit()
     return {"added": added, "skipped": skipped}
 
@@ -303,7 +322,8 @@ def _insert_cli(apply: bool) -> None:
     url = os.getenv("DATABASE_URL")
     if not url:
         sys.exit("Set DATABASE_URL in .env.local first.")
-    db = sessionmaker(bind=create_engine(url.replace("postgres://", "postgresql://", 1)))()
+    # pool_pre_ping: reconnect if the proxy closed an idle connection.
+    db = sessionmaker(bind=create_engine(url.replace("postgres://", "postgresql://", 1), pool_pre_ping=True))()
     try:
         # 2. Insert (or only count, on a dry run).
         out = insert(db, apply=apply)
