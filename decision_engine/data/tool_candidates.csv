@@ -1,0 +1,706 @@
+batch,name,url,main_category,sub_category,category_is_new,check,http_status,final_url
+1,AIVA,https://www.aiva.ai,AI Audio Generators,music-generators,no,ok,200,https://www.aiva.ai
+1,Adobe Podcast,https://podcast.adobe.com,AI Audio Generators,audio-editing,no,ok,200,https://podcast.adobe.com
+1,Auphonic,https://auphonic.com,AI Audio Generators,audio-editing,no,ok,200,https://auphonic.com
+1,Cleanvoice,https://cleanvoice.ai,AI Audio Generators,audio-editing,no,ok,200,https://cleanvoice.ai
+1,LALAL.AI,https://www.lalal.ai,AI Audio Generators,audio-editing,no,ok,200,https://www.lalal.ai
+1,Murf AI,https://murf.ai,AI Audio Generators,text-to-speech,no,ok,200,https://murf.ai
+1,Resemble AI,https://www.resemble.ai,AI Audio Generators,text-to-speech,no,ok,200,https://www.resemble.ai
+1,Soundraw,https://soundraw.io,AI Audio Generators,music-generators,no,ok,200,https://soundraw.io
+1,Speechify,https://speechify.com,AI Audio Generators,text-to-speech,no,ok,200,https://speechify.com
+1,Suno,https://suno.com,AI Audio Generators,music-generators,no,ok,200,https://suno.com
+1,Udio,https://www.udio.com,AI Audio Generators,music-generators,no,ok,200,https://www.udio.com
+1,Basecamp,https://basecamp.com,AI Business Tools,project-management,no,ok,200,https://basecamp.com
+1,Hive,https://hive.com,AI Business Tools,project-management,no,ok,200,https://hive.com
+1,Jira,https://www.atlassian.com/software/jira,AI Business Tools,project-management,no,ok,200,https://www.atlassian.com/software/jira
+1,Linear,https://linear.app,AI Business Tools,project-management,no,ok,200,https://linear.app
+1,Smartsheet,https://www.smartsheet.com,AI Business Tools,project-management,no,ok,200,https://www.smartsheet.com
+1,Squarespace,https://www.squarespace.com,AI Business Tools,website-builders,no,ok,200,https://www.squarespace.com
+1,Teamwork.com,https://www.teamwork.com,AI Business Tools,project-management,no,ok,200,https://www.teamwork.com
+1,Wix,https://www.wix.com,AI Business Tools,website-builders,no,ok,200,https://www.wix.com
+1,Wrike,https://www.wrike.com,AI Business Tools,project-management,no,ok,200,https://www.wrike.com/vbk/
+1,Zoho Projects,https://www.zoho.com/projects,AI Business Tools,project-management,no,ok,200,https://www.zoho.com/projects/
+1,monday.com,https://monday.com,AI Business Tools,project-management,no,ok,200,https://monday.com
+1,Amazon Q Developer,https://aws.amazon.com/q/developer,AI Code Tools,code-assistant,no,ok,200,https://aws.amazon.com/q/developer/
+1,Bolt,https://bolt.new,AI Code Tools,app-builders,no,ok,200,https://bolt.new
+1,CodeRabbit,https://www.coderabbit.ai,AI Code Tools,code-review,no,ok,200,https://www.coderabbit.ai
+1,Cursor,https://cursor.com,AI Code Tools,code-assistant,no,ok,200,https://cursor.com
+1,Devin,https://devin.ai,AI Code Tools,ai-agents,no,ok,200,https://devin.ai
+1,JetBrains AI,https://www.jetbrains.com/ai,AI Code Tools,code-assistant,no,ok,200,https://www.jetbrains.com/air/
+1,Mintlify,https://www.mintlify.com,AI Code Tools,documentation,no,ok,200,https://www.mintlify.com
+1,Replit,https://replit.com,AI Code Tools,app-builders,no,ok,200,https://replit.com
+1,Sourcegraph,https://sourcegraph.com,AI Code Tools,code-assistant,no,ok,200,https://sourcegraph.com
+1,Warp,https://www.warp.dev,AI Code Tools,terminal,no,ok,200,https://www.warp.dev
+1,v0,https://v0.app,AI Code Tools,app-builders,no,ok,200,https://v0.app
+1,Brisk Teaching,https://www.briskteaching.com,AI Education Tools,education,no,ok,200,https://www.briskteaching.com
+1,Curipod,https://curipod.com,AI Education Tools,education,no,ok,200,https://curipod.com
+1,Eduaide,https://www.eduaide.ai,AI Education Tools,education,no,ok,200,https://www.eduaide.ai
+1,Gradescope,https://www.gradescope.com,AI Education Tools,education,no,ok,200,https://www.gradescope.com
+1,Kahoot!,https://kahoot.com,AI Education Tools,education,no,ok,200,https://kahoot.com
+1,Khanmigo,https://www.khanmigo.ai,AI Education Tools,education,no,ok,200,https://www.khanmigo.ai
+1,MagicSchool,https://www.magicschool.ai,AI Education Tools,education,no,ok,200,https://www.magicschool.ai
+1,Photomath,https://photomath.com,AI Education Tools,students,no,ok,200,https://photomath.com
+1,Wayground,https://wayground.com,AI Education Tools,education,no,ok,200,https://wayground.com
+1,edX,https://www.edx.org,AI Education Tools,education,no,ok,200,https://www.edx.org
+1,Clipdrop,https://clipdrop.co,AI Image Tools,image-editing,no,ok,200,https://clipdrop.co
+1,FLUX by Black Forest Labs,https://bfl.ai,AI Image Tools,text-to-image,no,ok,200,https://bfl.ai
+1,Fotor,https://www.fotor.com,AI Image Tools,image-editing,no,ok,200,https://www.fotor.com
+1,Ideogram,https://ideogram.ai,AI Image Tools,text-to-image,no,ok,200,https://ideogram.ai
+1,Krea,https://www.krea.ai,AI Image Tools,image-generators,no,ok,200,https://www.krea.ai
+1,Let's Enhance,https://letsenhance.io,AI Image Tools,image-editing,no,ok,200,https://letsenhance.io
+1,Photoroom,https://www.photoroom.com,AI Image Tools,image-editing,no,ok,200,https://www.photoroom.com
+1,Pixlr,https://pixlr.com,AI Image Tools,image-editing,no,ok,200,https://pixlr.com
+1,Playground,https://playgroundai.com,AI Image Tools,image-generators,no,ok,200,https://playgroundai.com
+1,Recraft,https://www.recraft.ai,AI Image Tools,design-generators,no,ok,200,https://www.recraft.ai
+1,Stability AI,https://stability.ai,AI Image Tools,image-generators,no,ok,200,https://stability.ai
+1,Akiflow,https://akiflow.com,AI Productivity Tools,personal-assistant,no,ok,200,https://akiflow.com
+1,Mem,https://get.mem.ai,AI Productivity Tools,notes,no,ok,200,https://get.mem.ai
+1,Motion,https://www.usemotion.com,AI Productivity Tools,personal-assistant,no,ok,200,https://www.usemotion.com
+1,Notion,https://www.notion.com,AI Productivity Tools,notes,no,ok,200,https://www.notion.com
+1,Raycast,https://www.raycast.com,AI Productivity Tools,personal-assistant,no,ok,200,https://www.raycast.com
+1,Reclaim,https://reclaim.ai,AI Productivity Tools,personal-assistant,no,ok,200,https://reclaim.ai
+1,Shortwave,https://www.shortwave.com,AI Productivity Tools,email-assistant,no,ok,200,https://www.shortwave.com
+1,Sunsama,https://www.sunsama.com,AI Productivity Tools,personal-assistant,no,ok,200,https://www.sunsama.com
+1,Superhuman,https://superhuman.com,AI Productivity Tools,email-assistant,no,ok,200,https://superhuman.com
+1,Taskade,https://www.taskade.com,AI Productivity Tools,task-management,no,ok,200,https://www.taskade.com
+1,Todoist,https://www.todoist.com,AI Productivity Tools,task-management,no,ok,200,https://www.todoist.com
+1,Gemini,https://gemini.google.com,AI Text Generators,chat-assistant,no,ok,200,https://gemini.google.com
+1,Hemingway Editor,https://hemingwayapp.com,AI Text Generators,writing-generators,no,ok,200,https://hemingwayapp.com
+1,Hypotenuse AI,https://www.hypotenuse.ai,AI Text Generators,copywriting-assistant,no,ok,200,https://www.hypotenuse.ai
+1,Microsoft Copilot,https://copilot.com,AI Text Generators,chat-assistant,no,ok,200,https://copilot.com
+1,Perplexity,https://www.perplexity.ai,AI Text Generators,chat-assistant,no,ok,200,https://www.perplexity.ai
+1,ProWritingAid,https://prowritingaid.com,AI Text Generators,writing-generators,no,ok,200,https://prowritingaid.com
+1,Scalenut,https://www.scalenut.com,AI Text Generators,writing-generators,no,ok,200,https://www.scalenut.com
+1,Simplified,https://simplified.com,AI Text Generators,writing-generators,no,ok,200,https://simplified.com
+1,Wordtune,https://www.wordtune.com,AI Text Generators,paraphrasing,no,ok,200,https://www.wordtune.com
+1,Writecream,https://www.writecream.com,AI Text Generators,copywriting-assistant,no,ok,200,https://www.writecream.com
+1,Writer,https://writer.com,AI Text Generators,writing-generators,no,ok,200,https://writer.com
+1,Colossyan,https://www.colossyan.com,AI Video Tools,video-generators,no,ok,200,https://www.colossyan.com
+1,Elai,https://elai.io,AI Video Tools,video-generators,no,ok,200,https://elai.io
+1,HeyGen,https://www.heygen.com,AI Video Tools,video-generators,no,ok,200,https://www.heygen.com
+1,InVideo,https://invideo.io,AI Video Tools,text-to-video,no,ok,200,https://invideo.io
+1,Kapwing,https://www.kapwing.com,AI Video Tools,video-editing,no,ok,200,https://www.kapwing.com
+1,Kling AI,https://kling.ai,AI Video Tools,text-to-video,no,ok,200,https://kling.ai
+1,Luma AI,https://lumalabs.ai,AI Video Tools,video-generators,no,ok,200,https://lumalabs.ai
+1,OpusClip,https://www.opus.pro,AI Video Tools,video-editing,no,ok,200,https://www.opus.pro
+1,Pika,https://pika.art,AI Video Tools,text-to-video,no,ok,200,https://pika.art
+1,Runway,https://runway.com,AI Video Tools,video-generators,no,ok,200,https://runway.com
+1,VEED,https://www.veed.io,AI Video Tools,video-editing,no,ok,200,https://www.veed.io
+1,Activepieces,https://www.activepieces.com,Automation Tools,workflows,no,ok,200,https://www.activepieces.com
+1,Bardeen,https://www.bardeen.ai,Automation Tools,ai-agents,no,ok,200,https://www.bardeen.ai
+1,Gumloop,https://www.gumloop.com,Automation Tools,ai-agents,no,ok,200,https://www.gumloop.com
+1,IFTTT,https://ifttt.ai,Automation Tools,workflows,no,ok,200,https://ifttt.ai
+1,Integrately,https://integrately.com,Automation Tools,workflows,no,ok,200,https://integrately.com
+1,Lindy,https://www.lindy.ai,Automation Tools,ai-agents,no,ok,200,https://www.lindy.ai
+1,Pabbly Connect,https://www.pabbly.com/connect,Automation Tools,workflows,no,ok,200,https://www.pabbly.com/connect
+1,Power Automate,https://www.microsoft.com/power-platform/products/power-automate,Automation Tools,workflows,no,ok,200,https://www.microsoft.com/en/power-platform/products/power-automate
+1,Relay.app,https://www.relay.app,Automation Tools,workflows,no,ok,200,https://relay.app/
+1,Tray.ai,https://tray.ai,Automation Tools,workflows,no,ok,200,https://tray.ai
+1,Workato,https://www.workato.com,Automation Tools,workflows,no,ok,200,https://www.workato.com
+1,Beautiful.ai,https://www.beautiful.ai,Misc AI Tools,presentations,no,ok,200,https://www.beautiful.ai
+1,ChatPDF,https://www.chatpdf.com,Misc AI Tools,research-assistant,no,ok,200,https://www.chatpdf.com
+1,Elicit,https://elicit.com,Misc AI Tools,research-assistant,no,ok,200,https://elicit.com
+1,Exa,https://exa.ai,Misc AI Tools,research-assistant,no,ok,200,https://exa.ai
+1,Humata,https://www.humata.ai,Misc AI Tools,research-assistant,no,ok,200,https://www.humata.ai
+1,Pitch,https://pitch.com,Misc AI Tools,presentations,no,ok,200,https://pitch.com
+1,Plus AI,https://plusai.com,Misc AI Tools,presentations,no,ok,200,https://plusai.com
+1,Semantic Scholar,https://www.semanticscholar.org,Misc AI Tools,research-assistant,no,ok,200,https://www.semanticscholar.org
+1,Akaunting,https://akaunting.com,Accounting & Bookkeeping,accounting,yes,ok,200,https://akaunting.com
+1,Dext,https://dext.com,Accounting & Bookkeeping,receipts,yes,ok,200,https://dext.com/en
+1,Expensify,https://www.expensify.com,Accounting & Bookkeeping,expenses,yes,ok,200,https://www.expensify.com
+1,FreshBooks,https://www.freshbooks.com,Accounting & Bookkeeping,accounting,yes,ok,200,https://www.freshbooks.com
+1,Hubdoc,https://www.hubdoc.com,Accounting & Bookkeeping,receipts,yes,ok,200,https://www.hubdoc.com
+1,Manager.io,https://www.manager.io,Accounting & Bookkeeping,accounting,yes,ok,200,https://www.manager.io
+1,Pilot,https://pilot.com,Accounting & Bookkeeping,bookkeeping-service,yes,ok,200,https://pilot.com
+1,Wave,https://www.waveapps.com,Accounting & Bookkeeping,accounting,yes,ok,200,https://www.waveapps.com
+1,Xero,https://www.xero.com,Accounting & Bookkeeping,accounting,yes,ok,200,https://www.xero.com
+1,ZipBooks,https://zipbooks.com,Accounting & Bookkeeping,accounting,yes,ok,200,https://zipbooks.com
+1,Zoho Books,https://www.zoho.com/books,Accounting & Bookkeeping,accounting,yes,ok,200,https://www.zoho.com/en-ng/books/
+1,AdCreative.ai,https://www.adcreative.ai,Advertising Tools,ad-creative,yes,ok,200,https://www.adcreative.ai
+1,AdEspresso,https://adespresso.com,Advertising Tools,ad-management,yes,ok,200,https://adespresso.com
+1,Creatify,https://creatify.ai,Advertising Tools,ad-creative,yes,ok,200,https://creatify.ai
+1,Foreplay,https://www.foreplay.co,Advertising Tools,ad-creative,yes,ok,200,https://www.foreplay.co
+1,Google Ads,https://ads.google.com,Advertising Tools,ad-platforms,yes,ok,200,https://consent.google.com/m?continue=https://ads.google.com/intl/en_NG/home/&gl=NG&m=0&pc=acm&cm=2&hl=en&src=1
+1,Hyros,https://hyros.com,Advertising Tools,ad-attribution,yes,ok,200,https://hyros.com
+1,Microsoft Advertising,https://ads.microsoft.com,Advertising Tools,ad-platforms,yes,ok,200,https://ads.microsoft.com
+1,Optmyzr,https://www.optmyzr.com,Advertising Tools,ad-management,yes,ok,200,https://www.optmyzr.com
+1,Pencil,https://www.trypencil.com,Advertising Tools,ad-creative,yes,ok,200,https://trypencil.com/
+1,Smartly,https://www.smartly.io,Advertising Tools,ad-management,yes,ok,200,https://www.smartly.io
+1,TikTok Ads Manager,https://ads.tiktok.com,Advertising Tools,ad-platforms,yes,ok,200,https://ads.tiktok.com/business/en?tt4b_lang_redirect=1
+1,BILL,https://www.bill.com,Business Banking & Spend,bill-pay,yes,ok,200,https://www.bill.com
+1,Brex,https://www.brex.com,Business Banking & Spend,spend-management,yes,ok,200,https://www.brex.com
+1,Kuda,https://kuda.com,Business Banking & Spend,business-banking,yes,ok,200,https://www.kuda.com/
+1,Mercury,https://mercury.com,Business Banking & Spend,business-banking,yes,ok,200,https://mercury.com
+1,Novo,https://www.novo.co,Business Banking & Spend,business-banking,yes,ok,200,https://www.novo.co
+1,Payhawk,https://payhawk.com,Business Banking & Spend,spend-management,yes,ok,200,https://payhawk.com
+1,Pleo,https://www.pleo.io,Business Banking & Spend,spend-management,yes,ok,200,https://www.pleo.io/en
+1,Ramp,https://ramp.com,Business Banking & Spend,spend-management,yes,ok,200,https://ramp.com
+1,Relay,https://relayfi.com,Business Banking & Spend,business-banking,yes,ok,200,https://relayfi.com
+1,Spendesk,https://www.spendesk.com,Business Banking & Spend,spend-management,yes,ok,200,https://www.spendesk.com
+1,Apollo.io,https://www.apollo.io,CRM & Sales Tools,lead-generation,yes,ok,200,https://www.apollo.io
+1,Bitrix24,https://www.bitrix24.com,CRM & Sales Tools,crm,yes,ok,200,https://www.bitrix24.com
+1,Capsule CRM,https://capsulecrm.com,CRM & Sales Tools,crm,yes,ok,200,https://capsulecrm.com
+1,Close,https://www.close.com,CRM & Sales Tools,crm,yes,ok,200,https://close.com/
+1,Copper,https://www.copper.com,CRM & Sales Tools,crm,yes,ok,200,https://www.copper.com
+1,Freshsales,https://www.freshworks.com/crm/sales,CRM & Sales Tools,crm,yes,ok,200,https://www.freshworks.com/crm/sales/
+1,HubSpot CRM,https://www.hubspot.com/products/crm,CRM & Sales Tools,crm,yes,ok,200,https://www.hubspot.com/products/crm
+1,Less Annoying CRM,https://www.lessannoyingcrm.com,CRM & Sales Tools,crm,yes,ok,200,https://lessannoyingcrm.com/
+1,Pipedrive,https://www.pipedrive.com,CRM & Sales Tools,crm,yes,ok,200,https://www.pipedrive.com
+1,Salesforce,https://www.salesforce.com,CRM & Sales Tools,crm,yes,ok,200,https://www.salesforce.com/?bc=OTH
+1,Zoho CRM,https://www.zoho.com/crm,CRM & Sales Tools,crm,yes,ok,200,https://www.zoho.com/crm/
+1,Box,https://www.box.com,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://www.box.com
+1,Dropbox,https://www.dropbox.com,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://www.dropbox.com
+1,Egnyte,https://www.egnyte.com,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://www.egnyte.com
+1,Google Drive,https://workspace.google.com/products/drive,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://workspace.google.com/products/drive/
+1,IDrive,https://www.idrive.com,Cloud Storage & File Sharing,backup,yes,ok,200,https://www.idrive.com
+1,MEGA,https://mega.io,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://mega.io
+1,OneDrive,https://www.microsoft.com/microsoft-365/onedrive/online-cloud-storage,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://www.microsoft.com/en/microsoft-365/onedrive/online-cloud-storage
+1,Sync.com,https://www.sync.com,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://www.sync.com
+1,Tresorit,https://tresorit.com,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://tresorit.com
+1,WeTransfer,https://wetransfer.com,Cloud Storage & File Sharing,file-transfer,yes,ok,200,https://wetransfer.com
+1,pCloud,https://www.pcloud.com,Cloud Storage & File Sharing,cloud-storage,yes,ok,200,https://www.pcloud.com
+1,Appcues,https://www.appcues.com,Customer Feedback & Roadmaps,onboarding,yes,ok,200,https://www.appcues.com
+1,Canny,https://canny.io,Customer Feedback & Roadmaps,feedback-boards,yes,ok,200,https://canny.io
+1,Dovetail,https://dovetail.com,Customer Feedback & Roadmaps,user-research,yes,ok,200,https://dovetail.com
+1,Featurebase,https://www.featurebase.app,Customer Feedback & Roadmaps,feedback-boards,yes,ok,200,https://www.featurebase.app
+1,Lyssna,https://www.lyssna.com,Customer Feedback & Roadmaps,user-research,yes,ok,200,https://www.lyssna.com
+1,Maze,https://maze.co,Customer Feedback & Roadmaps,user-research,yes,ok,200,https://maze.co
+1,Productboard,https://www.productboard.com,Customer Feedback & Roadmaps,feedback-boards,yes,ok,200,https://www.productboard.com
+1,UserVoice,https://uservoice.com,Customer Feedback & Roadmaps,feedback-boards,yes,ok,200,https://uservoice.com
+1,Userpilot,https://userpilot.com,Customer Feedback & Roadmaps,onboarding,yes,ok,200,https://userpilot.com
+1,Crisp,https://crisp.chat,Customer Support Tools,live-chat,yes,ok,200,https://crisp.chat/en/
+1,Freshdesk,https://www.freshworks.com/freshdesk,Customer Support Tools,helpdesk,yes,ok,200,https://www.freshworks.com/freshdesk/
+1,Front,https://front.com,Customer Support Tools,shared-inbox,yes,ok,200,https://front.com
+1,Gorgias,https://www.gorgias.com,Customer Support Tools,helpdesk,yes,ok,200,https://www.gorgias.com
+1,Help Scout,https://www.helpscout.com,Customer Support Tools,helpdesk,yes,ok,200,https://www.helpscout.com
+1,HelpCrunch,https://helpcrunch.com,Customer Support Tools,live-chat,yes,ok,200,https://helpcrunch.com
+1,Intercom,https://www.intercom.com,Customer Support Tools,live-chat,yes,ok,200,https://www.intercom.com
+1,LiveChat,https://www.livechat.com,Customer Support Tools,live-chat,yes,ok,200,https://www.livechat.com
+1,Tidio,https://www.tidio.com,Customer Support Tools,live-chat,yes,ok,200,https://www.tidio.com
+1,Zendesk,https://www.zendesk.com,Customer Support Tools,helpdesk,yes,ok,200,https://www.zendesk.com
+1,tawk.to,https://www.tawk.to,Customer Support Tools,live-chat,yes,ok,200,https://www.tawk.to
+1,Coefficient,https://coefficient.io,Data & Business Intelligence,spreadsheet-assistant,yes,ok,200,https://coefficient.io
+1,Databox,https://databox.com,Data & Business Intelligence,kpi-dashboards,yes,ok,200,https://databox.com
+1,Geckoboard,https://www.geckoboard.com,Data & Business Intelligence,kpi-dashboards,yes,ok,200,https://www.geckoboard.com
+1,Klipfolio,https://www.klipfolio.com,Data & Business Intelligence,kpi-dashboards,yes,ok,200,https://www.klipfolio.com
+1,Looker Studio,https://lookerstudio.google.com,Data & Business Intelligence,dashboards,yes,ok,200,https://datastudio.google.com/overview
+1,Metabase,https://www.metabase.com,Data & Business Intelligence,dashboards,yes,ok,200,https://www.metabase.com
+1,Polymer,https://www.polymersearch.com,Data & Business Intelligence,dashboards,yes,ok,200,https://www.polymersearch.com
+1,Power BI,https://www.microsoft.com/power-platform/products/power-bi,Data & Business Intelligence,dashboards,yes,ok,200,https://www.microsoft.com/en/microsoft-fabric/features/power-bi
+1,Rows,https://rows.com,Data & Business Intelligence,spreadsheet-assistant,yes,ok,200,https://rows.com/product
+1,Zoho Analytics,https://www.zoho.com/analytics,Data & Business Intelligence,dashboards,yes,ok,200,https://www.zoho.com/analytics/
+1,Brandmark,https://brandmark.io,Design & Branding,logo-makers,yes,ok,200,https://brandmark.io
+1,Figma,https://www.figma.com,Design & Branding,ui-design,yes,ok,200,https://www.figma.com
+1,Kittl,https://www.kittl.com,Design & Branding,graphic-design,yes,ok,200,https://www.kittl.com
+1,Penpot,https://penpot.app,Design & Branding,ui-design,yes,ok,200,https://penpot.app
+1,Photopea,https://www.photopea.com,Design & Branding,graphic-design,yes,ok,200,https://www.photopea.com
+1,Piktochart,https://piktochart.com,Design & Branding,infographics,yes,ok,200,https://piktochart.com
+1,Visme,https://www.visme.co,Design & Branding,graphic-design,yes,ok,200,https://www.visme.co
+1,VistaPrint,https://www.vistaprint.com,Design & Branding,print-design,yes,ok,200,https://www.vistaprint.com
+1,Cloudflare Registrar,https://www.cloudflare.com/products/registrar,Domains & Hosting,domains,yes,ok,200,https://www.cloudflare.com/domains/
+1,DigitalOcean,https://www.digitalocean.com,Domains & Hosting,cloud-servers,yes,ok,200,https://www.digitalocean.com
+1,Hostinger,https://www.hostinger.com,Domains & Hosting,web-hosting,yes,ok,200,https://www.hostinger.com
+1,Netlify,https://www.netlify.com,Domains & Hosting,app-hosting,yes,ok,200,https://www.netlify.com
+1,Porkbun,https://porkbun.com,Domains & Hosting,domains,yes,ok,200,https://porkbun.com
+1,Railway,https://railway.com,Domains & Hosting,app-hosting,yes,ok,200,https://railway.com
+1,Render,https://render.com,Domains & Hosting,app-hosting,yes,ok,200,https://render.com
+1,SiteGround,https://www.siteground.com,Domains & Hosting,web-hosting,yes,ok,200,https://world.siteground.com
+1,Vercel,https://vercel.com,Domains & Hosting,app-hosting,yes,ok,200,https://vercel.com
+1,WhoGoHost,https://www.whogohost.com,Domains & Hosting,web-hosting,yes,ok,200,https://whogohost.com/
+1,Big Cartel,https://www.bigcartel.com,E-commerce Platforms,online-store,yes,ok,200,https://www.bigcartel.com
+1,BigCommerce,https://www.bigcommerce.com,E-commerce Platforms,online-store,yes,ok,200,https://www.bigcommerce.com
+1,Bumpa,https://www.getbumpa.com,E-commerce Platforms,online-store,yes,ok,200,https://www.getbumpa.com
+1,Ecwid,https://www.ecwid.com,E-commerce Platforms,online-store,yes,ok,200,https://www.ecwid.com
+1,Podia,https://www.podia.com,E-commerce Platforms,digital-sales,yes,ok,200,https://www.podia.com
+1,Printful,https://www.printful.com,E-commerce Platforms,print-on-demand,yes,ok,200,https://www.printful.com
+1,Printify,https://printify.com,E-commerce Platforms,print-on-demand,yes,ok,200,https://printify.com
+1,Sellfy,https://sellfy.com,E-commerce Platforms,digital-sales,yes,ok,200,https://sellfy.com
+1,Shopify,https://www.shopify.com,E-commerce Platforms,online-store,yes,ok,200,https://www.shopify.com
+1,Spocket,https://www.spocket.co,E-commerce Platforms,dropshipping,yes,ok,200,https://www.spocket.co
+1,WooCommerce,https://woocommerce.com,E-commerce Platforms,online-store,yes,ok,200,https://woocommerce.com
+1,AWeber,https://www.aweber.com,Email Marketing,email-marketing,yes,ok,200,https://www.aweber.com
+1,ActiveCampaign,https://www.activecampaign.com,Email Marketing,email-marketing,yes,ok,200,https://www.activecampaign.com
+1,Brevo,https://www.brevo.com,Email Marketing,email-marketing,yes,ok,200,https://www.brevo.com
+1,GetResponse,https://www.getresponse.com,Email Marketing,email-marketing,yes,ok,200,https://www.getresponse.com
+1,Klaviyo,https://www.klaviyo.com,Email Marketing,email-marketing,yes,ok,200,https://www.klaviyo.com
+1,Mailchimp,https://mailchimp.com,Email Marketing,email-marketing,yes,ok,200,https://mailchimp.com
+1,MailerLite,https://www.mailerlite.com,Email Marketing,email-marketing,yes,ok,200,https://www.mailerlite.com
+1,Moosend,https://moosend.com,Email Marketing,email-marketing,yes,ok,200,https://moosend.com
+1,Omnisend,https://www.omnisend.com,Email Marketing,email-marketing,yes,ok,200,https://www.omnisend.com
+1,Substack,https://substack.com,Email Marketing,newsletters,yes,ok,200,https://substack.com
+1,beehiiv,https://www.beehiiv.com,Email Marketing,newsletters,yes,ok,200,https://www.beehiiv.com
+1,Bizzabo,https://www.bizzabo.com,Events & Ticketing,events-platform,yes,ok,200,https://www.bizzabo.com
+1,Eventbrite,https://www.eventbrite.com,Events & Ticketing,ticketing,yes,ok,200,https://www.eventbrite.com
+1,Luma,https://luma.com,Events & Ticketing,events-platform,yes,ok,200,https://luma.com
+1,Ticket Tailor,https://www.tickettailor.com,Events & Ticketing,ticketing,yes,ok,200,https://www.tickettailor.com
+1,Whova,https://whova.com,Events & Ticketing,events-platform,yes,ok,200,https://whova.com
+1,Zoom Events,https://www.zoom.com/en/products/event-platform,Events & Ticketing,webinars,yes,ok,200,https://www.zoom.com/en/products/webinars/use-cases/virtual-event-platform/
+1,Better Proposals,https://betterproposals.io,Field Service & Client Management,proposals,yes,ok,200,https://betterproposals.io
+1,Dubsado,https://www.dubsado.com,Field Service & Client Management,client-management,yes,ok,200,https://www.dubsado.com
+1,FieldPulse,https://www.fieldpulse.com,Field Service & Client Management,field-service,yes,ok,200,https://www.fieldpulse.com
+1,Housecall Pro,https://www.housecallpro.com,Field Service & Client Management,field-service,yes,ok,200,https://www.housecallpro.com
+1,Moxo,https://www.moxo.com,Field Service & Client Management,client-portal,yes,ok,200,https://www.moxo.com
+1,Proposify,https://www.proposify.com,Field Service & Client Management,proposals,yes,ok,200,https://www.proposify.com
+1,Qwilr,https://qwilr.com,Field Service & Client Management,proposals,yes,ok,200,https://qwilr.com
+1,ServiceTitan,https://www.servicetitan.com,Field Service & Client Management,field-service,yes,ok,200,https://www.servicetitan.com
+1,SuiteDash,https://suitedash.com,Field Service & Client Management,client-portal,yes,ok,200,https://suitedash.com
+1,Tradify,https://www.tradifyhq.com,Field Service & Client Management,field-service,yes,ok,200,https://www.tradifyhq.com
+1,Cognito Forms,https://www.cognitoforms.com,Forms & Surveys,forms,yes,ok,200,https://www.cognitoforms.com
+1,Fillout,https://www.fillout.com,Forms & Surveys,forms,yes,ok,200,https://www.fillout.com
+1,Formstack,https://www.formstack.com,Forms & Surveys,forms,yes,ok,200,https://www.formstack.com
+1,Jotform,https://www.jotform.com,Forms & Surveys,forms,yes,ok,200,https://www.jotform.com
+1,Paperform,https://paperform.com,Forms & Surveys,forms,yes,ok,200,https://paperform.com
+1,Qualtrics,https://www.qualtrics.com,Forms & Surveys,surveys,yes,ok,200,https://www.qualtrics.com
+1,SurveyMonkey,https://www.surveymonkey.com,Forms & Surveys,surveys,yes,ok,200,https://www.surveymonkey.com
+1,SurveySparrow,https://surveysparrow.com,Forms & Surveys,surveys,yes,ok,200,https://surveysparrow.com
+1,Tally,https://tally.so,Forms & Surveys,forms,yes,ok,200,https://tally.so
+1,Typeform,https://www.typeform.com,Forms & Surveys,forms,yes,ok,200,https://www.typeform.com
+1,Zoho Forms,https://www.zoho.com/forms,Forms & Surveys,forms,yes,ok,200,https://www.zoho.com/forms/
+1,BambooHR,https://www.bamboohr.com,HR & Payroll,hr-platform,yes,ok,200,https://www.bamboohr.com
+1,Deel,https://www.deel.com,HR & Payroll,global-payroll,yes,ok,200,https://www.deel.com
+1,Factorial,https://factorial.com,HR & Payroll,hr-platform,yes,ok,200,https://factorial.com
+1,HiBob,https://www.hibob.com,HR & Payroll,hr-platform,yes,ok,200,https://www.hibob.com
+1,Oyster,https://www.oysterhr.com,HR & Payroll,global-payroll,yes,ok,200,https://www.oysterhr.com
+1,Personio,https://www.personio.com,HR & Payroll,hr-platform,yes,ok,200,https://www.personio.com
+1,Remote,https://remote.com,HR & Payroll,global-payroll,yes,ok,200,https://remote.com
+1,Rippling,https://www.rippling.com,HR & Payroll,hr-platform,yes,ok,200,https://www.rippling.com
+1,SeamlessHR,https://seamlesshr.com,HR & Payroll,hr-platform,yes,ok,200,https://seamlesshr.com
+1,Workpay,https://www.myworkpay.com,HR & Payroll,payroll,yes,ok,200,https://www.myworkpay.com
+1,Zoho People,https://www.zoho.com/people,HR & Payroll,hr-platform,yes,ok,200,https://www.zoho.com/people/
+1,Carepatron,https://www.carepatron.com,Healthcare & Clinics,clinic-management,yes,ok,200,https://www.carepatron.com
+1,Cliniko,https://www.cliniko.com,Healthcare & Clinics,clinic-management,yes,ok,200,https://www.cliniko.com
+1,Doxy.me,https://doxy.me,Healthcare & Clinics,telehealth,yes,ok,200,https://doxy.me/site/
+1,Jane,https://jane.app,Healthcare & Clinics,clinic-management,yes,ok,200,https://jane.app
+1,Practice Better,https://practicebetter.io,Healthcare & Clinics,clinic-management,yes,ok,200,https://practicebetter.io
+1,SimplePractice,https://www.simplepractice.com,Healthcare & Clinics,clinic-management,yes,ok,200,https://www.simplepractice.com
+1,Cin7,https://www.cin7.com,Inventory & Point of Sale,inventory,yes,ok,200,https://www.cin7.com
+1,Clover,https://www.clover.com,Inventory & Point of Sale,pos,yes,ok,200,https://www.clover.com
+1,Erply,https://erply.com,Inventory & Point of Sale,pos,yes,ok,200,https://erply.com
+1,Fishbowl,https://www.fishbowlinventory.com,Inventory & Point of Sale,inventory,yes,ok,200,https://www.fishbowlinventory.com
+1,Katana,https://katanamrp.com,Inventory & Point of Sale,manufacturing,yes,ok,200,https://katanamrp.com
+1,Lightspeed,https://www.lightspeedhq.com,Inventory & Point of Sale,pos,yes,ok,200,https://www.lightspeedhq.com
+1,Loyverse,https://loyverse.com,Inventory & Point of Sale,pos,yes,ok,200,https://loyverse.com
+1,Ordoro,https://www.ordoro.com,Inventory & Point of Sale,inventory,yes,ok,200,https://www.ordoro.com
+1,Sortly,https://www.sortly.com,Inventory & Point of Sale,inventory,yes,ok,200,https://www.sortly.com
+1,Zoho Inventory,https://www.zoho.com/inventory,Inventory & Point of Sale,inventory,yes,ok,200,https://www.zoho.com/en-ng/inventory/
+1,inFlow Inventory,https://www.inflowinventory.com,Inventory & Point of Sale,inventory,yes,ok,200,https://www.inflowinventory.com
+1,Confluence,https://www.atlassian.com/software/confluence,Knowledge Base & Documentation,knowledge-base,yes,ok,200,https://www.atlassian.com/software/confluence
+1,GitBook,https://www.gitbook.com,Knowledge Base & Documentation,knowledge-base,yes,ok,200,https://www.gitbook.com
+1,Guru,https://www.getguru.com,Knowledge Base & Documentation,knowledge-base,yes,ok,200,https://www.getguru.com
+1,Helpjuice,https://helpjuice.com,Knowledge Base & Documentation,knowledge-base,yes,ok,200,https://helpjuice.com
+1,Nuclino,https://www.nuclino.com,Knowledge Base & Documentation,knowledge-base,yes,ok,200,https://www.nuclino.com
+1,Process Street,https://www.process.st,Knowledge Base & Documentation,sops,yes,ok,200,https://www.process.st
+1,Scribe,https://scribe.com,Knowledge Base & Documentation,sops,yes,ok,200,https://scribe.com
+1,Slab,https://slab.com,Knowledge Base & Documentation,knowledge-base,yes,ok,200,https://slab.com
+1,Slite,https://slite.com,Knowledge Base & Documentation,knowledge-base,yes,ok,200,https://slite.com
+1,Tango,https://www.tango.ai,Knowledge Base & Documentation,sops,yes,ok,200,https://www.tango.ai
+1,DocuSign,https://www.docusign.com,Legal & E-signature,e-signature,yes,ok,200,https://www.docusign.com
+1,Dropbox Sign,https://sign.dropbox.com,Legal & E-signature,e-signature,yes,ok,200,https://sign.dropbox.com
+1,Harvey,https://www.harvey.ai,Legal & E-signature,legal-ai,yes,ok,200,https://www.harvey.ai
+1,Ironclad,https://ironcladapp.com,Legal & E-signature,contracts,yes,ok,200,https://ironcladapp.com
+1,Juro,https://juro.com,Legal & E-signature,contracts,yes,ok,200,https://juro.com
+1,LegalZoom,https://www.legalzoom.com,Legal & E-signature,legal-services,yes,ok,200,https://www.legalzoom.com/country/ng
+1,PandaDoc,https://www.pandadoc.com,Legal & E-signature,documents,yes,ok,200,https://www.pandadoc.com
+1,Rocket Lawyer,https://www.rocketlawyer.com,Legal & E-signature,legal-services,yes,ok,200,https://www.rocketlawyer.com
+1,Spellbook,https://spellbook.com,Legal & E-signature,contracts,yes,ok,200,https://spellbook.com
+1,Termly,https://termly.io,Legal & E-signature,privacy-compliance,yes,ok,200,https://termly.io
+1,signNow,https://www.signnow.com,Legal & E-signature,e-signature,yes,ok,200,https://www.signnow.com
+1,Easyship,https://www.easyship.com,Logistics & Delivery,shipping,yes,ok,200,https://www.easyship.com
+1,GIG Logistics,https://giglogistics.com,Logistics & Delivery,courier,yes,ok,200,https://giglogistics.com
+1,Onfleet,https://onfleet.com,Logistics & Delivery,last-mile-delivery,yes,ok,200,https://onfleet.com
+1,Route4Me,https://route4me.com,Logistics & Delivery,route-planning,yes,ok,200,https://route4me.com
+1,Sendbox,https://sendbox.co,Logistics & Delivery,shipping,yes,ok,200,https://sendbox.co
+1,ShipBob,https://www.shipbob.com,Logistics & Delivery,fulfillment,yes,ok,200,https://www.shipbob.com
+1,ShipStation,https://www.shipstation.com,Logistics & Delivery,shipping,yes,ok,200,https://www.shipstation.com
+1,Shipday,https://www.shipday.com,Logistics & Delivery,last-mile-delivery,yes,ok,200,https://www.shipday.com
+1,Shippo,https://goshippo.com,Logistics & Delivery,shipping,yes,ok,200,https://goshippo.com
+1,Spoke (formerly Circuit),https://spoke.com,Logistics & Delivery,route-planning,yes,ok,200,https://spoke.com
+1,Upper,https://www.upperinc.com,Logistics & Delivery,route-planning,yes,ok,200,https://www.upperinc.com
+1,FirstPromoter,https://firstpromoter.com,Loyalty & Referrals,affiliates,yes,ok,200,https://firstpromoter.com
+1,Friendbuy,https://www.friendbuy.com,Loyalty & Referrals,referrals,yes,ok,200,https://www.friendbuy.com
+1,Impact.com,https://impact.com,Loyalty & Referrals,affiliates,yes,ok,200,https://impact.com
+1,LoyaltyLion,https://loyaltylion.com,Loyalty & Referrals,loyalty,yes,ok,200,https://loyaltylion.com
+1,Open Loyalty,https://www.openloyalty.io,Loyalty & Referrals,loyalty,yes,ok,200,https://www.openloyalty.io
+1,PartnerStack,https://partnerstack.com,Loyalty & Referrals,partnerships,yes,ok,200,https://partnerstack.com
+1,ReferralCandy,https://www.referralcandy.com,Loyalty & Referrals,referrals,yes,ok,200,https://www.referralcandy.com
+1,Rewardful,https://www.rewardful.com,Loyalty & Referrals,affiliates,yes,ok,200,https://www.rewardful.com
+1,Smile.io,https://smile.io,Loyalty & Referrals,loyalty,yes,ok,200,https://smile.io
+1,Tapfiliate,https://tapfiliate.com,Loyalty & Referrals,affiliates,yes,ok,200,https://tapfiliate.com
+1,Fathom,https://www.fathom.ai,Meetings & Video Calls,meeting-notes,yes,ok,200,https://www.fathom.ai
+1,Fireflies.ai,https://fireflies.ai,Meetings & Video Calls,meeting-notes,yes,ok,200,https://fireflies.ai
+1,Google Meet,https://meet.google.com,Meetings & Video Calls,video-meetings,yes,ok,200,https://workspace.google.com/products/meet/
+1,Granola,https://www.granola.ai,Meetings & Video Calls,meeting-notes,yes,ok,200,https://www.granola.ai
+1,Loom,https://www.loom.com,Meetings & Video Calls,async-video,yes,ok,200,https://www.loom.com
+1,Read AI,https://www.read.ai,Meetings & Video Calls,meeting-notes,yes,ok,200,https://www.read.ai
+1,Riverside,https://riverside.com,Meetings & Video Calls,recording-studio,yes,ok,200,https://riverside.com
+1,StreamYard,https://streamyard.com,Meetings & Video Calls,live-streaming,yes,ok,200,https://streamyard.com
+1,Whereby,https://whereby.com,Meetings & Video Calls,video-meetings,yes,ok,200,https://whereby.com
+1,Zoom,https://www.zoom.com,Meetings & Video Calls,video-meetings,yes,ok,200,https://www.zoom.com
+1,tl;dv,https://tldv.io,Meetings & Video Calls,meeting-notes,yes,ok,200,https://tldv.io
+1,Adalo,https://www.adalo.com,No-code App Builders,app-builders,yes,ok,200,https://www.adalo.com
+1,Airtable,https://www.airtable.com,No-code App Builders,databases,yes,ok,200,https://www.airtable.com
+1,AppSheet,https://about.appsheet.com,No-code App Builders,app-builders,yes,ok,200,https://about.appsheet.com/home/
+1,Bubble,https://bubble.io,No-code App Builders,app-builders,yes,ok,200,https://bubble.io
+1,FlutterFlow,https://www.flutterflow.io,No-code App Builders,app-builders,yes,ok,200,https://www.flutterflow.io
+1,Glide,https://www.glideapps.com,No-code App Builders,app-builders,yes,ok,200,https://www.glideapps.com
+1,Noloco,https://noloco.io,No-code App Builders,app-builders,yes,ok,200,https://noloco.io
+1,Retool,https://retool.com,No-code App Builders,internal-tools,yes,ok,200,https://retool.com
+1,Softr,https://www.softr.io,No-code App Builders,app-builders,yes,ok,200,https://www.softr.io
+1,Thunkable,https://thunkable.com,No-code App Builders,app-builders,yes,ok,200,https://thunkable.com
+1,Bloomerang,https://bloomerang.com,Nonprofit & Fundraising,donor-crm,yes,ok,200,https://bloomerang.com
+1,Donorbox,https://donorbox.org,Nonprofit & Fundraising,fundraising,yes,ok,200,https://donorbox.org
+1,Givebutter,https://givebutter.com,Nonprofit & Fundraising,fundraising,yes,ok,200,https://givebutter.com
+1,GoFundMe,https://www.gofundme.com,Nonprofit & Fundraising,crowdfunding,yes,ok,200,https://www.gofundme.com
+1,Circle,https://circle.so,Online Courses & Communities,community-platform,yes,ok,200,https://circle.so
+1,Disco,https://www.disco.co,Online Courses & Communities,community-platform,yes,ok,200,https://www.disco.co
+1,Google Classroom,https://edu.google.com/workspace-for-education/classroom,Online Courses & Communities,lms,yes,ok,200,https://edu.google.com/workspace-for-education/products/classroom/
+1,Kajabi,https://kajabi.com,Online Courses & Communities,course-platform,yes,ok,200,https://www.kajabi.com/
+1,LearnWorlds,https://www.learnworlds.com,Online Courses & Communities,course-platform,yes,ok,200,https://www.learnworlds.com
+1,Mighty Networks,https://www.onmighty.com,Online Courses & Communities,community-platform,yes,ok,200,https://www.onmighty.com
+1,Skool,https://www.skool.com,Online Courses & Communities,community-platform,yes,ok,200,https://maintenance.skool.com
+1,TalentLMS,https://www.talentlms.com,Online Courses & Communities,employee-training,yes,ok,200,https://www.talentlms.com
+1,Teachable,https://www.teachable.com,Online Courses & Communities,course-platform,yes,ok,200,https://www.teachable.com
+1,Trainual,https://trainual.com,Online Courses & Communities,employee-training,yes,ok,200,https://trainual.com
+1,Bonsai,https://www.hellobonsai.com,Payments & Invoicing,invoicing,yes,ok,200,https://www.hellobonsai.com
+1,Flutterwave,https://flutterwave.com,Payments & Invoicing,payments,yes,ok,200,https://flutterwave.com/us/
+1,Invoice Ninja,https://invoiceninja.com,Payments & Invoicing,invoicing,yes,ok,200,https://invoiceninja.com
+1,Lemon Squeezy,https://www.lemonsqueezy.com,Payments & Invoicing,payments,yes,ok,200,https://www.lemonsqueezy.com
+1,OPay,https://www.opayweb.com,Payments & Invoicing,payments,yes,ok,200,https://www.opayweb.com
+1,Paddle,https://www.paddle.com,Payments & Invoicing,payments,yes,ok,200,https://www.paddle.com
+1,Payoneer,https://www.payoneer.com,Payments & Invoicing,international-transfers,yes,ok,200,https://www.payoneer.com
+1,Selar,https://selar.com,Payments & Invoicing,digital-sales,yes,ok,200,https://selar.com
+1,Square,https://squareup.com,Payments & Invoicing,payments,yes,ok,200,https://squareup.com/us/en
+1,Stripe,https://stripe.com,Payments & Invoicing,payments,yes,ok,200,https://stripe.com
+1,Wise Business,https://wise.com/business,Payments & Invoicing,international-transfers,yes,ok,200,https://wise.com/business
+1,Aircall,https://aircall.io,Phone & Call Centre,business-phone,yes,ok,200,https://aircall.io
+1,Bland AI,https://www.bland.ai,Phone & Call Centre,ai-voice-agents,yes,ok,200,https://www.bland.ai
+1,CallRail,https://www.callrail.com,Phone & Call Centre,call-tracking,yes,ok,200,https://www.callrail.com
+1,Dialpad,https://www.dialpad.com,Phone & Call Centre,business-phone,yes,ok,200,https://www.dialpad.com
+1,JustCall,https://justcall.io,Phone & Call Centre,business-phone,yes,ok,200,https://justcall.io
+1,Nextiva,https://www.nextiva.com,Phone & Call Centre,business-phone,yes,ok,200,https://www.nextiva.com
+1,Quo (formerly OpenPhone),https://www.quo.com,Phone & Call Centre,business-phone,yes,ok,200,https://www.quo.com
+1,RingCentral,https://www.ringcentral.com,Phone & Call Centre,business-phone,yes,ok,200,https://www.ringcentral.com
+1,Smith.ai,https://smith.ai,Phone & Call Centre,ai-receptionist,yes,ok,200,https://smith.ai
+1,Vapi,https://vapi.ai,Phone & Call Centre,ai-voice-agents,yes,ok,200,https://vapi.ai
+1,AppFolio,https://www.appfolio.com,Real Estate & Property,property-management,yes,ok,200,https://www.appfolio.com
+1,Buildium,https://www.buildium.com,Real Estate & Property,property-management,yes,ok,200,https://www.buildium.com
+1,DoorLoop,https://www.doorloop.com,Real Estate & Property,property-management,yes,ok,200,https://www.doorloop.com
+1,Follow Up Boss,https://www.followupboss.com,Real Estate & Property,real-estate-crm,yes,ok,200,https://www.followupboss.com
+1,Guesty,https://www.guesty.com,Real Estate & Property,short-let,yes,ok,200,https://www.guesty.com
+1,Hostaway,https://www.hostaway.com,Real Estate & Property,short-let,yes,ok,200,https://www.hostaway.com
+1,Matterport,https://matterport.com,Real Estate & Property,virtual-tours,yes,ok,200,https://matterport.com
+1,Breezy HR,https://breezy.hr,Recruiting & Freelance Hiring,applicant-tracking,yes,ok,202,https://breezy.hr
+1,Fiverr,https://www.fiverr.com,Recruiting & Freelance Hiring,freelance-marketplace,yes,ok,200,https://www.fiverr.com
+1,Greenhouse,https://www.greenhouse.com,Recruiting & Freelance Hiring,applicant-tracking,yes,ok,200,https://www.greenhouse.com
+1,HireVue,https://www.hirevue.com,Recruiting & Freelance Hiring,interviewing,yes,ok,200,https://www.hirevue.com
+1,JazzHR,https://www.jazzhr.com,Recruiting & Freelance Hiring,applicant-tracking,yes,ok,200,https://www.jazzhr.com
+1,Lever,https://www.lever.co,Recruiting & Freelance Hiring,applicant-tracking,yes,ok,200,https://www.lever.co
+1,Recruitee,https://recruitee.com,Recruiting & Freelance Hiring,applicant-tracking,yes,ok,200,https://recruitee.com
+1,Teamtailor,https://www.teamtailor.com,Recruiting & Freelance Hiring,applicant-tracking,yes,ok,200,https://www.teamtailor.com/en/
+1,TestGorilla,https://www.testgorilla.com,Recruiting & Freelance Hiring,skills-testing,yes,ok,200,https://www.testgorilla.com
+1,Wellfound,https://wellfound.com,Recruiting & Freelance Hiring,job-boards,yes,ok,200,https://wellfound.com
+1,Workable,https://www.workable.com,Recruiting & Freelance Hiring,applicant-tracking,yes,ok,200,https://www.workable.com
+1,Apicbase,https://get.apicbase.com,Restaurants & Food Business,food-costing,yes,ok,200,https://get.apicbase.com
+1,MarketMan,https://www.marketman.com,Restaurants & Food Business,kitchen-management,yes,ok,200,https://www.marketman.com
+1,Owner.com,https://www.owner.com,Restaurants & Food Business,online-ordering,yes,ok,200,https://www.owner.com
+1,SevenRooms,https://sevenrooms.com,Restaurants & Food Business,reservations,yes,ok,200,https://sevenrooms.com
+1,Square for Restaurants,https://squareup.com/restaurants,Restaurants & Food Business,restaurant-pos,yes,ok,200,https://squareup.com/us/en/restaurants
+1,meez,https://www.getmeez.com,Restaurants & Food Business,kitchen-management,yes,ok,200,https://www.getmeez.com
+1,Grade.us,https://www.grade.us,Reviews & Reputation,reputation-management,yes,ok,200,https://www.grade.us/home/
+1,Judge.me,https://judge.me,Reviews & Reputation,product-reviews,yes,ok,200,https://judge.me
+1,NiceJob,https://get.nicejob.com,Reviews & Reputation,review-requests,yes,ok,200,https://get.nicejob.com
+1,Podium,https://www.podium.com,Reviews & Reputation,reputation-management,yes,ok,200,https://www.podium.com
+1,REVIEWS.io,https://www.reviews.io,Reviews & Reputation,product-reviews,yes,ok,200,https://www.reviews.io
+1,Senja,https://senja.io,Reviews & Reputation,testimonials,yes,ok,200,https://senja.io
+1,Testimonial.to,https://testimonial.to,Reviews & Reputation,testimonials,yes,ok,200,https://testimonial.to
+1,Trustpilot,https://business.trustpilot.com,Reviews & Reputation,review-platform,yes,ok,200,https://business.trustpilot.com
+1,Yotpo,https://www.yotpo.com,Reviews & Reputation,product-reviews,yes,ok,200,https://www.yotpo.com
+1,Ahrefs,https://ahrefs.com,SEO Tools,seo-suite,yes,ok,200,https://ahrefs.com
+1,Clearscope,https://www.clearscope.io,SEO Tools,content-optimization,yes,ok,200,https://www.clearscope.io
+1,Google Search Console,https://search.google.com/search-console,SEO Tools,site-audit,yes,ok,200,https://search.google.com/search-console/about
+1,Mangools,https://mangools.com,SEO Tools,keyword-research,yes,ok,200,https://mangools.com
+1,Moz Pro,https://moz.com,SEO Tools,seo-suite,yes,ok,200,https://moz.com
+1,Rank Math,https://rankmath.com,SEO Tools,wordpress-seo,yes,ok,200,https://rankmath.com
+1,Semrush,https://www.semrush.com,SEO Tools,seo-suite,yes,ok,200,https://www.semrush.com
+1,SpyFu,https://www.spyfu.com,SEO Tools,keyword-research,yes,ok,200,https://www.spyfu.com
+1,Surfer,https://surfer.ai,SEO Tools,content-optimization,yes,ok,200,https://surfer.ai
+1,Ubersuggest,https://ubersuggest.com,SEO Tools,keyword-research,yes,ok,200,https://ubersuggest.com/en
+1,Yoast SEO,https://yoast.com,SEO Tools,wordpress-seo,yes,ok,200,https://yoast.com
+1,Acuity Scheduling,https://acuityscheduling.com,Scheduling & Booking,scheduling,yes,ok,200,https://acuityscheduling.com
+1,Booksy,https://booksy.com,Scheduling & Booking,appointment-booking,yes,ok,200,https://booksy.com/en-us/
+1,Cal.com,https://cal.com,Scheduling & Booking,scheduling,yes,ok,200,https://cal.com
+1,Calendly,https://calendly.com,Scheduling & Booking,scheduling,yes,ok,200,https://calendly.com
+1,Doodle,https://doodle.com,Scheduling & Booking,scheduling,yes,ok,200,https://doodle.com/en/
+1,Fresha,https://www.fresha.com,Scheduling & Booking,appointment-booking,yes,ok,200,https://www.fresha.com
+1,SavvyCal,https://savvycal.com,Scheduling & Booking,scheduling,yes,ok,200,https://savvycal.com
+1,Setmore,https://www.setmore.com,Scheduling & Booking,appointment-booking,yes,ok,200,https://www.setmore.com
+1,SimplyBook.me,https://simplybook.me,Scheduling & Booking,appointment-booking,yes,ok,200,https://simplybook.me/en/
+1,YouCanBookMe,https://youcanbook.me,Scheduling & Booking,scheduling,yes,ok,200,https://youcanbook.me
+1,Zoho Bookings,https://www.zoho.com/bookings,Scheduling & Booking,scheduling,yes,ok,200,https://www.zoho.com/bookings/
+1,1Password,https://1password.com,Security & Passwords,password-manager,yes,ok,200,https://1password.com
+1,Bitwarden,https://bitwarden.com,Security & Passwords,password-manager,yes,ok,200,https://bitwarden.com
+1,Cloudflare,https://www.cloudflare.com,Security & Passwords,website-security,yes,ok,200,https://www.cloudflare.com
+1,Dashlane,https://www.dashlane.com,Security & Passwords,password-manager,yes,ok,200,https://www.dashlane.com
+1,Keeper,https://www.keepersecurity.com,Security & Passwords,password-manager,yes,ok,200,https://www.keepersecurity.com
+1,LastPass,https://www.lastpass.com,Security & Passwords,password-manager,yes,ok,200,https://www.lastpass.com
+1,Malwarebytes,https://www.malwarebytes.com,Security & Passwords,antivirus,yes,ok,200,https://www.malwarebytes.com
+1,Okta,https://www.okta.com,Security & Passwords,identity,yes,ok,200,https://www.okta.com
+1,Proton,https://proton.me,Security & Passwords,secure-email,yes,ok,200,https://proton.me
+1,Vanta,https://www.vanta.com,Security & Passwords,compliance,yes,ok,200,https://www.vanta.com
+1,Clockify,https://clockify.me,Time Tracking & Shift Scheduling,time-tracking,yes,ok,200,https://clockify.me
+1,Connecteam,https://connecteam.com,Time Tracking & Shift Scheduling,shift-scheduling,yes,ok,200,https://connecteam.com
+1,Everhour,https://everhour.com,Time Tracking & Shift Scheduling,time-tracking,yes,ok,200,https://everhour.com
+1,Harvest,https://www.getharvest.com,Time Tracking & Shift Scheduling,time-tracking,yes,ok,200,https://www.getharvest.com
+1,Homebase,https://joinhomebase.com,Time Tracking & Shift Scheduling,shift-scheduling,yes,ok,200,https://www.joinhomebase.com/
+1,Hubstaff,https://hubstaff.com,Time Tracking & Shift Scheduling,time-tracking,yes,ok,200,https://hubstaff.com
+1,RescueTime,https://www.rescuetime.com,Time Tracking & Shift Scheduling,focus,yes,ok,200,https://www.rescuetime.com
+1,Time Doctor,https://www.timedoctor.com,Time Tracking & Shift Scheduling,time-tracking,yes,ok,200,https://www.timedoctor.com
+1,Toggl Track,https://toggl.com,Time Tracking & Shift Scheduling,time-tracking,yes,ok,200,https://toggl.com
+1,When I Work,https://wheniwork.com,Time Tracking & Shift Scheduling,shift-scheduling,yes,ok,200,https://wheniwork.com
+1,Crowdin,https://crowdin.com,Translation & Localization,localization,yes,ok,200,https://crowdin.com
+1,DeepL,https://www.deepl.com,Translation & Localization,translation,yes,ok,200,https://www.deepl.com/en
+1,Google Translate,https://translate.google.com,Translation & Localization,translation,yes,ok,200,https://consent.google.com/m?continue=https://translate.google.com/&gl=NG&m=0&pc=t&cm=2&hl=en-US&src=1
+1,Localize,https://localizejs.com,Translation & Localization,website-translation,yes,ok,200,https://localizejs.com
+1,Lokalise,https://lokalise.com,Translation & Localization,localization,yes,ok,200,https://lokalise.com
+1,Phrase,https://phrase.com,Translation & Localization,localization,yes,ok,200,https://phrase.com
+1,Smartcat,https://www.smartcat.com,Translation & Localization,translation,yes,ok,200,https://www.smartcat.com
+1,Transifex,https://www.transifex.com,Translation & Localization,localization,yes,ok,200,https://www.transifex.com
+1,Unbabel,https://unbabel.com,Translation & Localization,translation,yes,ok,200,https://unbabel.com
+1,Weglot,https://www.weglot.com,Translation & Localization,website-translation,yes,ok,200,https://www.weglot.com
+1,Amplitude,https://amplitude.com,Web & Product Analytics,product-analytics,yes,ok,200,https://amplitude.com
+1,Fathom Analytics,https://usefathom.com,Web & Product Analytics,web-analytics,yes,ok,200,https://usefathom.com
+1,FullStory,https://www.fullstory.com,Web & Product Analytics,session-recording,yes,ok,200,https://www.fullstory.com
+1,Google Analytics,https://marketingplatform.google.com/about/analytics,Web & Product Analytics,web-analytics,yes,ok,200,https://marketingplatform.google.com/about/analytics/
+1,Heap,https://www.heap.io,Web & Product Analytics,product-analytics,yes,ok,200,https://www.heap.io
+1,Hotjar,https://contentsquare.com/hotjar,Web & Product Analytics,session-recording,yes,ok,200,https://contentsquare.com/hotjar/
+1,Matomo,https://matomo.org,Web & Product Analytics,web-analytics,yes,ok,200,https://matomo.org
+1,Microsoft Clarity,https://clarity.microsoft.com,Web & Product Analytics,session-recording,yes,ok,200,https://clarity.microsoft.com
+1,Mixpanel,https://mixpanel.com,Web & Product Analytics,product-analytics,yes,ok,200,https://mixpanel.com/home/
+1,Plausible,https://plausible.io,Web & Product Analytics,web-analytics,yes,ok,200,https://plausible.io
+1,PostHog,https://posthog.com,Web & Product Analytics,product-analytics,yes,ok,200,https://posthog.com
+1,AiSensy,https://aisensy.com,WhatsApp & Messaging,whatsapp-business,yes,ok,200,https://aisensy.com
+1,Bird,https://bird.com,WhatsApp & Messaging,sms-api,yes,ok,200,https://bird.com
+1,Chatfuel,https://chatfuel.com,WhatsApp & Messaging,chatbots,yes,ok,200,https://chatfuel.com
+1,Gupshup,https://www.gupshup.ai,WhatsApp & Messaging,whatsapp-business,yes,ok,200,https://www.gupshup.ai
+1,Infobip,https://www.infobip.com,WhatsApp & Messaging,sms-api,yes,ok,200,https://www.infobip.com
+1,Interakt,https://www.interakt.shop,WhatsApp & Messaging,whatsapp-business,yes,ok,200,https://www.interakt.shop
+1,Termii,https://termii.com,WhatsApp & Messaging,sms-api,yes,ok,200,https://termii.com
+1,Trengo,https://trengo.com,WhatsApp & Messaging,omnichannel-inbox,yes,ok,200,https://trengo.com
+1,Twilio,https://www.twilio.com,WhatsApp & Messaging,sms-api,yes,ok,200,https://www.twilio.com/en-us
+1,WATI,https://www.wati.io,WhatsApp & Messaging,whatsapp-business,yes,ok,200,https://www.wati.io
+1,respond.io,https://respond.io,WhatsApp & Messaging,omnichannel-inbox,yes,ok,200,https://respond.io
+1,Creately,https://creately.com,Whiteboards & Diagrams,diagrams,yes,ok,200,https://creately.com
+1,Excalidraw,https://excalidraw.com,Whiteboards & Diagrams,whiteboard,yes,ok,200,https://excalidraw.com
+1,FigJam,https://www.figma.com/figjam,Whiteboards & Diagrams,whiteboard,yes,ok,200,https://www.figma.com/figjam/
+1,MindMeister,https://www.mindmeister.com,Whiteboards & Diagrams,mind-maps,yes,ok,200,https://www.mindmeister.com
+1,Miro,https://miro.com,Whiteboards & Diagrams,whiteboard,yes,ok,200,https://miro.com
+1,Mural,https://www.mural.co,Whiteboards & Diagrams,whiteboard,yes,ok,200,https://www.mural.co
+1,Whimsical,https://whimsical.com,Whiteboards & Diagrams,diagrams,yes,ok,200,https://whimsical.com
+1,XMind,https://xmind.com,Whiteboards & Diagrams,mind-maps,yes,ok,200,https://xmind.com
+1,draw.io,https://www.drawio.com,Whiteboards & Diagrams,diagrams,yes,ok,200,https://www.drawio.com
+1,tldraw,https://www.tldraw.com,Whiteboards & Diagrams,whiteboard,yes,ok,200,https://www.tldraw.com
+2,Async (formerly Podcastle),https://async.com,AI Audio Generators,audio-editing,no,ok,200,https://async.com
+2,Rev,https://www.rev.com,AI Audio Generators,transcriber,no,ok,200,https://www.rev.com
+2,Sonix,https://sonix.ai,AI Audio Generators,transcriber,no,ok,200,https://sonix.ai
+2,10Web,https://10web.io,AI Business Tools,website-builders,no,ok,200,https://10web.io
+2,Agorapulse,https://www.agorapulse.com,AI Business Tools,social-media,no,ok,200,https://www.agorapulse.com
+2,Brand24,https://brand24.com,AI Business Tools,marketing,no,ok,200,https://brand24.com
+2,Carrd,https://carrd.com,AI Business Tools,website-builders,no,ok,200,https://carrd.com
+2,ClickFunnels,https://www.clickfunnels.com,AI Business Tools,landing-pages,no,ok,200,https://www.clickfunnels.com
+2,CoSchedule,https://coschedule.com,AI Business Tools,marketing,no,ok,200,https://coschedule.com
+2,Framer,https://www.framer.com,AI Business Tools,website-builders,no,ok,200,https://www.framer.com
+2,Later,https://later.com,AI Business Tools,social-media,no,ok,200,https://later.com
+2,Leadpages,https://www.leadpages.com,AI Business Tools,landing-pages,no,ok,200,https://leadpages.com/
+2,Linktree,https://linktr.ee,AI Business Tools,social-media,no,ok,200,https://linktr.ee
+2,Loomly,https://www.loomly.com,AI Business Tools,social-media,no,ok,200,https://www.loomly.com
+2,Mention,https://mention.com,AI Business Tools,marketing,no,ok,200,https://mention.com/en/
+2,Metricool,https://metricool.com,AI Business Tools,social-media,no,ok,200,https://metricool.com
+2,Planoly,https://www.planoly.com,AI Business Tools,social-media,no,ok,200,https://www.planoly.com
+2,Publer,https://publer.com,AI Business Tools,social-media,no,ok,200,https://publer.com
+2,Sendible,https://www.sendible.com,AI Business Tools,social-media,no,ok,200,https://www.sendible.com
+2,Systeme.io,https://systeme.io,AI Business Tools,landing-pages,no,ok,200,https://systeme.io
+2,Vista Social,https://vistasocial.com,AI Business Tools,social-media,no,ok,200,https://vistasocial.com
+2,Webflow,https://webflow.com,AI Business Tools,website-builders,no,ok,200,https://webflow.com
+2,WordPress.com,https://wordpress.com,AI Business Tools,website-builders,no,ok,200,https://wordpress.com
+2,Placeit,https://placeit.net,AI Image Tools,design-generators,no,ok,200,https://placeit.net
+2,Coda,https://coda.io,AI Productivity Tools,notes,no,ok,200,https://coda.io
+2,Craft,https://www.craft.do,AI Productivity Tools,notes,no,ok,200,https://www.craft.do
+2,Evernote,https://evernote.com,AI Productivity Tools,notes,no,ok,200,https://evernote.com
+2,Google Workspace,https://workspace.google.com,AI Productivity Tools,office-suite,no,ok,200,https://workspace.google.com
+2,Microsoft 365,https://www.microsoft.com/microsoft-365,AI Productivity Tools,office-suite,no,ok,200,https://www.microsoft.com/en/microsoft-365
+2,NotebookLM,https://notebooklm.google.com,AI Productivity Tools,research-assistant,no,ok,200,https://notebook.google.com/
+2,Obsidian,https://obsidian.md,AI Productivity Tools,notes,no,ok,200,https://obsidian.md
+2,Lex,https://lex.page,AI Text Generators,writing-generators,no,ok,200,https://lex.page
+2,Captions,https://www.captions.ai,AI Video Tools,video-editing,no,ok,200,https://captions.ai/
+2,D-ID,https://www.d-id.com,AI Video Tools,video-generators,no,ok,200,https://www.d-id.com
+2,Submagic,https://www.submagic.co,AI Video Tools,video-editing,no,ok,200,https://www.submagic.co
+2,Vyond,https://www.vyond.com,AI Video Tools,video-generators,no,ok,200,https://www.vyond.com
+2,Albato,https://albato.com,Automation Tools,workflows,no,ok,200,https://albato.com
+2,Vyapar,https://vyaparapp.in,Accounting & Bookkeeping,accounting,yes,ok,200,https://vyaparapp.in
+2,Grey,https://grey.co,Business Banking & Spend,business-banking,yes,ok,200,https://grey.co
+2,Leatherback,https://leatherback.co,Business Banking & Spend,business-banking,yes,ok,200,https://leatherback.co
+2,Attio,https://attio.com,CRM & Sales Tools,crm,yes,ok,200,https://attio.com
+2,EngageBay,https://www.engagebay.com,CRM & Sales Tools,crm,yes,ok,200,https://www.engagebay.com
+2,Hunter,https://hunter.io,CRM & Sales Tools,lead-generation,yes,ok,200,https://hunter.io
+2,Instantly,https://instantly.ai,CRM & Sales Tools,sales-engagement,yes,ok,200,https://instantly.ai
+2,Lemlist,https://www.lemlist.com,CRM & Sales Tools,sales-engagement,yes,ok,200,https://www.lemlist.com
+2,Lusha,https://www.lusha.com,CRM & Sales Tools,lead-generation,yes,ok,200,https://www.lusha.com
+2,Streak,https://www.streak.com,CRM & Sales Tools,crm,yes,ok,200,https://www.streak.com
+2,folk,https://www.folk.app,CRM & Sales Tools,crm,yes,ok,200,https://www.folk.app
+2,Backblaze,https://www.backblaze.com,Cloud Storage & File Sharing,backup,yes,ok,200,https://www.backblaze.com
+2,Chatbase,https://www.chatbase.co,Customer Support Tools,ai-support-agent,yes,ok,200,https://www.chatbase.co
+2,Chatwoot,https://www.chatwoot.com,Customer Support Tools,live-chat,yes,ok,200,https://www.chatwoot.com
+2,Fin,https://fin.ai,Customer Support Tools,ai-support-agent,yes,ok,200,https://fin.ai
+2,Gladly,https://www.gladly.ai,Customer Support Tools,helpdesk,yes,ok,200,https://www.gladly.ai
+2,Kustomer,https://www.kustomer.com,Customer Support Tools,helpdesk,yes,ok,200,https://www.kustomer.com
+2,Re:amaze,https://www.reamaze.com,Customer Support Tools,helpdesk,yes,ok,200,https://www.reamaze.com
+2,Zoho Desk,https://www.zoho.com/desk,Customer Support Tools,helpdesk,yes,ok,200,https://www.zoho.com/desk/
+2,Fivetran,https://www.fivetran.com,Data & Business Intelligence,data-pipelines,yes,ok,200,https://www.fivetran.com
+2,Sigma Computing,https://www.sigmacomputing.com,Data & Business Intelligence,dashboards,yes,ok,200,https://www.sigmacomputing.com
+2,Supermetrics,https://supermetrics.com,Data & Business Intelligence,data-pipelines,yes,ok,200,https://supermetrics.com
+2,CJdropshipping,https://cjdropshipping.com,E-commerce Platforms,dropshipping,yes,ok,200,https://cjdropshipping.com
+2,Jiji,https://jiji.ng,E-commerce Platforms,marketplaces,yes,ok,200,https://jiji.ng
+2,Shoprocket,https://shoprocket.io,E-commerce Platforms,online-store,yes,ok,200,https://shoprocket.io
+2,Squarespace Commerce,https://www.squarespace.com/ecommerce-website,E-commerce Platforms,online-store,yes,ok,200,https://www.squarespace.com/ecommerce-website
+2,Volusion,https://www.volusion.com,E-commerce Platforms,online-store,yes,ok,200,https://www.volusion.com
+2,Campaign Monitor,https://www.campaignmonitor.com,Email Marketing,email-marketing,yes,ok,200,https://www.campaignmonitor.com
+2,EmailOctopus,https://emailoctopus.com,Email Marketing,email-marketing,yes,ok,200,https://emailoctopus.com
+2,Postmark,https://postmarkapp.com,Email Marketing,transactional-email,yes,ok,200,https://postmarkapp.com
+2,Resend,https://resend.com,Email Marketing,transactional-email,yes,ok,200,https://resend.com
+2,Sender,https://www.sender.net,Email Marketing,email-marketing,yes,ok,200,https://www.sender.net
+2,Google Forms,https://workspace.google.com/products/forms,Forms & Surveys,forms,yes,ok,200,https://workspace.google.com/products/forms/
+2,KoboToolbox,https://www.kobotoolbox.org,Forms & Surveys,surveys,yes,ok,200,https://www.kobotoolbox.org
+2,Survicate,https://survicate.com,Forms & Surveys,surveys,yes,ok,200,https://survicate.com
+2,15Five,https://www.15five.com,HR & Payroll,hr-platform,yes,ok,200,https://www.15five.com
+2,Lattice,https://lattice.com,HR & Payroll,hr-platform,yes,ok,200,https://lattice.com
+2,Papaya Global,https://www.papayaglobal.com,HR & Payroll,global-payroll,yes,ok,200,https://www.papayaglobal.com
+2,Shopify POS,https://www.shopify.com/pos,Inventory & Point of Sale,pos,yes,ok,200,https://www.shopify.com/pos
+2,Square Point of Sale,https://squareup.com/point-of-sale,Inventory & Point of Sale,pos,yes,ok,200,https://squareup.com/us/en/point-of-sale
+2,Unleashed,https://www.unleashedsoftware.com,Inventory & Point of Sale,inventory,yes,ok,200,https://www.unleashedsoftware.com
+2,Firstbase,https://www.firstbase.io,Legal & E-signature,business-registration,yes,ok,200,https://www.firstbase.io
+2,Stripe Atlas,https://stripe.com/atlas,Legal & E-signature,business-registration,yes,ok,200,https://stripe.com/atlas
+2,Zoho Sign,https://www.zoho.com/sign,Legal & E-signature,e-signature,yes,ok,200,https://www.zoho.com/sign/
+2,iubenda,https://www.iubenda.com,Legal & E-signature,privacy-compliance,yes,ok,200,https://www.iubenda.com/en/
+2,Bringg,https://www.bringg.com,Logistics & Delivery,last-mile-delivery,yes,ok,200,https://www.bringg.com
+2,Sendcloud,https://www.sendcloud.com,Logistics & Delivery,shipping,yes,ok,200,https://www.sendcloud.com
+2,Topship,https://topship.africa,Logistics & Delivery,shipping,yes,ok,200,https://topship.africa
+2,Stamp Me,https://www.stampme.com,Loyalty & Referrals,loyalty,yes,ok,200,https://www.stampme.com
+2,Livestorm,https://livestorm.co,Meetings & Video Calls,webinars,yes,ok,200,https://livestorm.co
+2,NocoDB,https://nocodb.com,No-code App Builders,databases,yes,ok,200,https://nocodb.com
+2,Zoho Creator,https://www.zoho.com/creator,No-code App Builders,app-builders,yes,ok,200,https://www.zoho.com/creator/
+2,Gumroad,https://gumroad.com,Payments & Invoicing,digital-sales,yes,ok,200,https://gumroad.com
+2,Paga,https://www.mypaga.com,Payments & Invoicing,payments,yes,ok,200,https://www.mypaga.com
+2,Razorpay,https://razorpay.com,Payments & Invoicing,payments,yes,ok,200,https://razorpay.com
+2,Remita,https://www.remita.net,Payments & Invoicing,payments,yes,ok,200,https://www.remita.net
+2,SumUp,https://www.sumup.com,Payments & Invoicing,payments,yes,ok,200,https://www.sumup.com
+2,Zoho Invoice,https://www.zoho.com/invoice,Payments & Invoicing,invoicing,yes,ok,200,https://www.zoho.com/invoice/
+2,Retell AI,https://www.retellai.com,Phone & Call Centre,ai-voice-agents,yes,ok,200,https://www.retellai.com
+2,Zoom Phone,https://www.zoom.com/en/products/voip-phone,Phone & Call Centre,business-phone,yes,ok,200,https://www.zoom.com/en/products/voip-phone/
+2,Contra,https://contra.com,Recruiting & Freelance Hiring,freelance-marketplace,yes,ok,200,https://contra.com
+2,Jobberman,https://www.jobberman.com,Recruiting & Freelance Hiring,job-boards,yes,ok,200,https://www.jobberman.com
+2,Manatal,https://www.manatal.com,Recruiting & Freelance Hiring,applicant-tracking,yes,ok,200,https://www.manatal.com
+2,AnswerThePublic,https://answerthepublic.com,SEO Tools,keyword-research,yes,ok,200,https://answerthepublic.com/en
+2,BrightLocal,https://www.brightlocal.com,SEO Tools,local-seo,yes,ok,200,https://www.brightlocal.com
+2,Google Business Profile,https://www.google.com/business,SEO Tools,local-seo,yes,ok,200,https://consent.google.com/m?continue=https://www.google.com/business/&gl=NG&m=0&pc=acm&cm=2&hl=en&src=1
+2,Mindbody,https://www.mindbodyonline.com,Scheduling & Booking,appointment-booking,yes,ok,200,https://www.mindbodyonline.com
+2,Picktime,https://www.picktime.com,Scheduling & Booking,appointment-booking,yes,ok,200,https://www.picktime.com
+2,Square Appointments,https://squareup.com/appointments,Scheduling & Booking,appointment-booking,yes,ok,200,https://squareup.com/us/en/appointments
+2,Auth0,https://auth0.com,Security & Passwords,identity,yes,ok,200,https://auth0.com
+2,Sucuri,https://sucuri.net,Security & Passwords,website-security,yes,ok,200,https://sucuri.net
+2,7shifts,https://www.7shifts.com,Time Tracking & Shift Scheduling,shift-scheduling,yes,ok,200,https://www.7shifts.com
+2,Deputy,https://www.deputy.com,Time Tracking & Shift Scheduling,shift-scheduling,yes,ok,200,https://www.deputy.com
+2,Lara Translate,https://laratranslate.com,Translation & Localization,translation,yes,ok,200,https://laratranslate.com/translate
+2,Rask AI,https://www.rask.ai,Translation & Localization,video-dubbing,yes,ok,200,https://www.rask.ai
+2,Crazy Egg,https://www.crazyegg.com,Web & Product Analytics,session-recording,yes,ok,200,https://www.crazyegg.com
+2,Pendo,https://www.pendo.io,Web & Product Analytics,product-analytics,yes,ok,200,https://www.pendo.io
+2,Smartlook,https://www.smartlook.com,Web & Product Analytics,session-recording,yes,ok,200,https://www.smartlook.com
+2,Umami,https://umami.is,Web & Product Analytics,web-analytics,yes,ok,200,https://umami.is
+2,Google Chat,https://workspace.google.com/products/chat,WhatsApp & Messaging,team-chat,yes,ok,200,https://workspace.google.com/products/chat/
+2,Microsoft Teams,https://www.microsoft.com/microsoft-teams,WhatsApp & Messaging,team-chat,yes,ok,200,https://www.microsoft.com/en/microsoft-teams
+2,Slack,https://slack.com,WhatsApp & Messaging,team-chat,yes,ok,200,https://slack.com
+2,Milanote,https://milanote.com,Whiteboards & Diagrams,whiteboard,yes,ok,200,https://milanote.com
+2 (site blocks automated reading: fill by hand or another way),Beacons,https://beacons.ai,AI Business Tools,social-media,no,"site up, blocks automated visits",403,https://beacons.ai
+2 (site blocks automated reading: fill by hand or another way),GoDaddy,https://www.godaddy.com,AI Business Tools,website-builders,no,"site up, blocks automated visits",403,https://www.godaddy.com
+2 (site blocks automated reading: fill by hand or another way),SocialBee,https://socialbee.com,AI Business Tools,social-media,no,"site up, blocks automated visits",403,https://socialbee.com
+2 (site blocks automated reading: fill by hand or another way),Unbounce,https://unbounce.com,AI Business Tools,landing-pages,no,"site up, blocks automated visits",403,https://unbounce.com
+2 (site blocks automated reading: fill by hand or another way),Lovable,https://lovable.dev,AI Code Tools,app-builders,no,"site up, blocks automated visits",403,https://lovable.dev
+2 (site blocks automated reading: fill by hand or another way),Brainly,https://brainly.com,AI Education Tools,students,no,"site up, blocks automated visits",403,https://brainly.com
+2 (site blocks automated reading: fill by hand or another way),Quizlet,https://quizlet.com,AI Education Tools,students,no,"site up, blocks automated visits",403,https://quizlet.com
+2 (site blocks automated reading: fill by hand or another way),Freepik,https://www.freepik.com,AI Image Tools,image-generators,no,"site up, blocks automated visits",403,https://www.freepik.com
+2 (site blocks automated reading: fill by hand or another way),Leonardo.Ai,https://leonardo.ai,AI Image Tools,image-generators,no,"site up, blocks automated visits",403,https://leonardo.ai
+2 (site blocks automated reading: fill by hand or another way),Magnific,https://www.magnific.com,AI Image Tools,image-editing,no,"site up, blocks automated visits",403,https://www.magnific.com
+2 (site blocks automated reading: fill by hand or another way),Le Chat by Mistral,https://chat.mistral.ai,AI Text Generators,chat-assistant,no,"site up, blocks automated visits",403,https://chat.mistral.ai
+2 (site blocks automated reading: fill by hand or another way),Poe,https://poe.com,AI Text Generators,chat-assistant,no,"site up, blocks automated visits",403,https://poe.com/login?redirect_url=%2F
+2 (site blocks automated reading: fill by hand or another way),Gamma,https://gamma.app,Misc AI Tools,presentations,no,"site up, blocks automated visits",403,https://gamma.app
+2 (site blocks automated reading: fill by hand or another way),Kashoo,https://www.kashoo.com,Accounting & Bookkeeping,accounting,yes,"site up, blocks automated visits",403,https://www.kashoo.com
+2 (site blocks automated reading: fill by hand or another way),Odoo,https://www.odoo.com,Accounting & Bookkeeping,erp,yes,unreachable: ReadTimeout,,
+2 (site blocks automated reading: fill by hand or another way),QuickBooks,https://quickbooks.intuit.com,Accounting & Bookkeeping,accounting,yes,unreachable: ReadTimeout,,
+2 (site blocks automated reading: fill by hand or another way),Sage Accounting,https://www.sage.com,Accounting & Bookkeeping,accounting,yes,"site up, blocks automated visits",403,https://www.sage.com
+2 (site blocks automated reading: fill by hand or another way),LinkedIn Ads,https://business.linkedin.com/marketing-solutions/ads,Advertising Tools,ad-platforms,yes,error 502,502,https://business.linkedin.com/advertise/ads
+2 (site blocks automated reading: fill by hand or another way),Madgicx,https://madgicx.com,Advertising Tools,ad-management,yes,"site up, blocks automated visits",403,https://madgicx.com
+2 (site blocks automated reading: fill by hand or another way),Meta Ads Manager,https://www.facebook.com/business/tools/ads-manager,Advertising Tools,ad-platforms,yes,error 400,400,https://www.facebook.com/business/tools/ads-manager
+2 (site blocks automated reading: fill by hand or another way),Triple Whale,https://www.triplewhale.com,Advertising Tools,ad-attribution,yes,"site up, blocks automated visits",403,https://www.triplewhale.com
+2 (site blocks automated reading: fill by hand or another way),WordStream,https://www.wordstream.com,Advertising Tools,ad-management,yes,"site up, blocks automated visits",403,https://www.wordstream.com
+2 (site blocks automated reading: fill by hand or another way),Revolut Business,https://www.revolut.com/business,Business Banking & Spend,business-banking,yes,"site up, blocks automated visits",403,https://www.revolut.com/business
+2 (site blocks automated reading: fill by hand or another way),Agile CRM,https://www.agilecrm.com,CRM & Sales Tools,crm,yes,"site up, blocks automated visits",403,https://www.agilecrm.com
+2 (site blocks automated reading: fill by hand or another way),Insightly,https://www.insightly.com,CRM & Sales Tools,crm,yes,"site up, blocks automated visits",403,https://www.insightly.com
+2 (site blocks automated reading: fill by hand or another way),Nimble,https://www.nimble.com,CRM & Sales Tools,crm,yes,"site up, blocks automated visits",403,https://www.nimble.com
+2 (site blocks automated reading: fill by hand or another way),Tableau,https://www.tableau.com,Data & Business Intelligence,dashboards,yes,"site up, blocks automated visits",403,https://www.tableau.com
+2 (site blocks automated reading: fill by hand or another way),Adobe Express,https://www.adobe.com/express,Design & Branding,graphic-design,yes,"site up, blocks automated visits",403,https://www.adobe.com/express
+2 (site blocks automated reading: fill by hand or another way),Canva,https://www.canva.com,Design & Branding,graphic-design,yes,"site up, blocks automated visits",403,https://www.canva.com
+2 (site blocks automated reading: fill by hand or another way),Pexels,https://www.pexels.com,Design & Branding,stock-media,yes,"site up, blocks automated visits",403,https://www.pexels.com
+2 (site blocks automated reading: fill by hand or another way),Unsplash,https://unsplash.com,Design & Branding,stock-media,yes,"site up, blocks automated visits",403,https://unsplash.com
+2 (site blocks automated reading: fill by hand or another way),VistaCreate,https://create.vista.com,Design & Branding,graphic-design,yes,"site up, blocks automated visits",403,https://create.vista.com
+2 (site blocks automated reading: fill by hand or another way),Bluehost,https://www.bluehost.com,Domains & Hosting,web-hosting,yes,"site up, blocks automated visits",403,https://www.bluehost.com
+2 (site blocks automated reading: fill by hand or another way),Cloudways,https://www.cloudways.com,Domains & Hosting,web-hosting,yes,"site up, blocks automated visits",403,https://www.cloudways.com/en
+2 (site blocks automated reading: fill by hand or another way),Namecheap,https://www.namecheap.com,Domains & Hosting,domains,yes,"site up, blocks automated visits",403,https://www.namecheap.com
+2 (site blocks automated reading: fill by hand or another way),Payhip,https://payhip.com,E-commerce Platforms,digital-sales,yes,"site up, blocks automated visits",403,https://payhip.com
+2 (site blocks automated reading: fill by hand or another way),Shopline,https://shopline.com,E-commerce Platforms,online-store,yes,"site up, blocks automated visits",403,https://www.shopline.com/
+2 (site blocks automated reading: fill by hand or another way),Constant Contact,https://www.constantcontact.com,Email Marketing,email-marketing,yes,"site up, blocks automated visits",403,https://www.constantcontact.com
+2 (site blocks automated reading: fill by hand or another way),Kit,https://kit.com,Email Marketing,email-marketing,yes,"site up, blocks automated visits",403,https://kit.com
+2 (site blocks automated reading: fill by hand or another way),Mailjet,https://www.mailjet.com,Email Marketing,transactional-email,yes,"site up, blocks automated visits",403,https://www.mailjet.com
+2 (site blocks automated reading: fill by hand or another way),Tix.africa,https://tix.africa,Events & Ticketing,ticketing,yes,"site up, blocks automated visits",403,https://tix.africa
+2 (site blocks automated reading: fill by hand or another way),WebinarJam,https://home.webinarjam.com,Events & Ticketing,webinars,yes,"site up, blocks automated visits",403,https://home.webinarjam.com
+2 (site blocks automated reading: fill by hand or another way),HoneyBook,https://www.honeybook.com,Field Service & Client Management,client-management,yes,"site up, blocks automated visits",403,https://www.honeybook.com
+2 (site blocks automated reading: fill by hand or another way),Jobber,https://www.getjobber.com,Field Service & Client Management,field-service,yes,"site up, blocks automated visits",403,https://www.getjobber.com
+2 (site blocks automated reading: fill by hand or another way),Alchemer,https://www.alchemer.com,Forms & Surveys,surveys,yes,"site up, blocks automated visits",403,https://www.alchemer.com
+2 (site blocks automated reading: fill by hand or another way),ADP,https://www.adp.com,HR & Payroll,payroll,yes,"site up, blocks automated visits",403,https://www.adp.com
+2 (site blocks automated reading: fill by hand or another way),Gusto,https://gusto.com,HR & Payroll,payroll,yes,"site up, blocks automated visits",403,https://gusto.com
+2 (site blocks automated reading: fill by hand or another way),OnPay,https://onpay.com,HR & Payroll,payroll,yes,"site up, blocks automated visits",403,https://onpay.com
+2 (site blocks automated reading: fill by hand or another way),Paychex,https://www.paychex.com,HR & Payroll,payroll,yes,"site up, blocks automated visits",403,https://www.paychex.com
+2 (site blocks automated reading: fill by hand or another way),Toast,https://pos.toasttab.com,Inventory & Point of Sale,pos,yes,"site up, blocks automated visits",403,https://pos.toasttab.com
+2 (site blocks automated reading: fill by hand or another way),Document360,https://document360.com,Knowledge Base & Documentation,knowledge-base,yes,"site up, blocks automated visits",403,https://document360.com
+2 (site blocks automated reading: fill by hand or another way),Adobe Acrobat Sign,https://www.adobe.com/acrobat/business/sign.html,Legal & E-signature,e-signature,yes,"site up, blocks automated visits",403,https://www.adobe.com/acrobat/business/sign.html
+2 (site blocks automated reading: fill by hand or another way),Clio,https://www.clio.com,Legal & E-signature,practice-management,yes,"site up, blocks automated visits",403,https://www.clio.com
+2 (site blocks automated reading: fill by hand or another way),AfterShip,https://www.aftership.com,Logistics & Delivery,order-tracking,yes,"site up, blocks automated visits",403,https://www.aftership.com
+2 (site blocks automated reading: fill by hand or another way),Tookan,https://jungleworks.com/tookan,Logistics & Delivery,last-mile-delivery,yes,"site up, blocks automated visits",403,https://jungleworks.com/tookan
+2 (site blocks automated reading: fill by hand or another way),Viral Loops,https://viral-loops.com,Loyalty & Referrals,referrals,yes,"site up, blocks automated visits",403,https://viral-loops.com
+2 (site blocks automated reading: fill by hand or another way),Webex,https://www.webex.com,Meetings & Video Calls,video-meetings,yes,"site up, blocks automated visits",403,https://www.webex.com
+2 (site blocks automated reading: fill by hand or another way),Baserow,https://baserow.io,No-code App Builders,databases,yes,unreachable: ConnectError,,
+2 (site blocks automated reading: fill by hand or another way),Kickstarter,https://www.kickstarter.com,Nonprofit & Fundraising,crowdfunding,yes,"site up, blocks automated visits",403,https://www.kickstarter.com
+2 (site blocks automated reading: fill by hand or another way),Little Green Light,https://www.littlegreenlight.com,Nonprofit & Fundraising,donor-crm,yes,"site up, blocks automated visits",403,https://www.littlegreenlight.com
+2 (site blocks automated reading: fill by hand or another way),Docebo,https://www.docebo.com,Online Courses & Communities,employee-training,yes,"site up, blocks automated visits",403,https://www.docebo.com
+2 (site blocks automated reading: fill by hand or another way),Moodle,https://moodle.org,Online Courses & Communities,lms,yes,"site up, blocks automated visits",403,https://moodle.org
+2 (site blocks automated reading: fill by hand or another way),Thinkific,https://www.thinkific.com,Online Courses & Communities,course-platform,yes,"site up, blocks automated visits",403,https://www.thinkific.com
+2 (site blocks automated reading: fill by hand or another way),Udemy Business,https://business.udemy.com,Online Courses & Communities,employee-training,yes,"site up, blocks automated visits",403,https://business.udemy.com
+2 (site blocks automated reading: fill by hand or another way),Moniepoint,https://moniepoint.com,Payments & Invoicing,payments,yes,"site up, blocks automated visits",403,https://moniepoint.com
+2 (site blocks automated reading: fill by hand or another way),PayPal,https://www.paypal.com,Payments & Invoicing,payments,yes,"site up, blocks automated visits",403,https://www.paypal.com/ng/home
+2 (site blocks automated reading: fill by hand or another way),Paystack,https://paystack.com,Payments & Invoicing,payments,yes,"site up, blocks automated visits",403,https://paystack.com
+2 (site blocks automated reading: fill by hand or another way),TenantCloud,https://www.tenantcloud.com,Real Estate & Property,property-management,yes,"site up, blocks automated visits",403,https://www.tenantcloud.com
+2 (site blocks automated reading: fill by hand or another way),Indeed,https://www.indeed.com,Recruiting & Freelance Hiring,job-boards,yes,"site up, blocks automated visits",403,https://www.indeed.com
+2 (site blocks automated reading: fill by hand or another way),Toptal,https://www.toptal.com,Recruiting & Freelance Hiring,freelance-marketplace,yes,"site up, blocks automated visits",403,https://www.toptal.com
+2 (site blocks automated reading: fill by hand or another way),Upwork,https://www.upwork.com,Recruiting & Freelance Hiring,freelance-marketplace,yes,"site up, blocks automated visits",403,https://www.upwork.com
+2 (site blocks automated reading: fill by hand or another way),ChowNow,https://www.chownow.com,Restaurants & Food Business,online-ordering,yes,"site up, blocks automated visits",403,https://www.chownow.com
+2 (site blocks automated reading: fill by hand or another way),OpenTable,https://restaurant.opentable.com,Restaurants & Food Business,reservations,yes,unreachable: ReadTimeout,,
+2 (site blocks automated reading: fill by hand or another way),Birdeye,https://birdeye.com,Reviews & Reputation,reputation-management,yes,"site up, blocks automated visits",403,https://birdeye.com
+2 (site blocks automated reading: fill by hand or another way),Okendo,https://okendo.io,Reviews & Reputation,product-reviews,yes,"site up, blocks automated visits",403,https://okendo.io
+2 (site blocks automated reading: fill by hand or another way),Stamped,https://stamped.io,Reviews & Reputation,product-reviews,yes,"site up, blocks automated visits",403,https://website.stamped.io/
+2 (site blocks automated reading: fill by hand or another way),SE Ranking,https://seranking.com,SEO Tools,seo-suite,yes,"site up, blocks automated visits",403,https://seranking.com
+2 (site blocks automated reading: fill by hand or another way),Screaming Frog SEO Spider,https://www.screamingfrog.co.uk,SEO Tools,site-audit,yes,"site up, blocks automated visits",403,https://www.screamingfrog.co.uk
+2 (site blocks automated reading: fill by hand or another way),Vagaro,https://www.vagaro.com,Scheduling & Booking,appointment-booking,yes,"site up, blocks automated visits",403,https://www.vagaro.com
+2 (site blocks automated reading: fill by hand or another way),Drata,https://drata.com,Security & Passwords,compliance,yes,"site up, blocks automated visits",403,https://drata.com
+2 (site blocks automated reading: fill by hand or another way),NordPass,https://nordpass.com,Security & Passwords,password-manager,yes,"site up, blocks automated visits",403,https://nordpass.com
+2 (site blocks automated reading: fill by hand or another way),Africa's Talking,https://africastalking.com,WhatsApp & Messaging,sms-api,yes,"site up, blocks automated visits",403,https://africastalking.com
+2 (site blocks automated reading: fill by hand or another way),ManyChat,https://manychat.com,WhatsApp & Messaging,chatbots,yes,"site up, blocks automated visits",403,https://manychat.com
+2 (site blocks automated reading: fill by hand or another way),WhatsApp Business,https://business.whatsapp.com,WhatsApp & Messaging,whatsapp-business,yes,error 400,400,https://business.whatsapp.com
+2 (site blocks automated reading: fill by hand or another way),Lucidchart,https://www.lucidchart.com,Whiteboards & Diagrams,diagrams,yes,"site up, blocks automated visits",403,https://www.lucidchart.com
