@@ -216,3 +216,48 @@ def test_non_streaming_endpoint_is_limited_too(db):
     with pytest.raises(HTTPException) as refused:
         call("Third try")
     assert refused.value.status_code == 429                 # not turned into a 500
+
+
+class GatedAnalyzer:
+    """An analysis that waits until the test lets it finish."""
+
+    def __init__(self):
+        self.gate = asyncio.Event()
+        self.runs = 0
+
+    async def analyze(self, **kwargs):
+        self.runs += 1
+        await self.gate.wait()
+        return {"data": {"analysis_id": 4343, "recommended_tool_stacks": []}}
+
+
+def test_a_repeat_request_waits_for_the_running_checkup(db):
+    """Mobile data: the page's stream went quiet and it asks again with the
+    same text. The second request waits for the first run instead of
+    starting a second analysis or using a second check-up."""
+    user = make_subscriber(db, "pro")
+    analyzer = GatedAnalyzer()
+
+    async def go():
+        with patch("decision_engine.agentic_analyzer.create_analyzer", return_value=analyzer), \
+             patch("decision_engine.founder_context.build_founder_context", return_value=""):
+            # 1. The first request starts the run (its first chunk is the filler).
+            first = await analyze_business_goal_stream(json_request("Grow my salon"), BackgroundTasks(), user, db)
+            first_iter = first.body_iterator
+            assert (await first_iter.__anext__()).startswith(":")
+            # 2. The repeat request joins it.
+            second = await analyze_business_goal_stream(json_request("Grow my salon"), BackgroundTasks(), user, db)
+            # 3. The run finishes; both pages get the result.
+            async def read(it):
+                return [chunk async for chunk in it]
+            reader_one = asyncio.create_task(read(first_iter))
+            reader_two = asyncio.create_task(read(second.body_iterator))
+            await asyncio.sleep(0.05)
+            analyzer.gate.set()
+            return await reader_one, await reader_two
+    one, two = asyncio.run(go())
+    assert any(c.startswith("event: result") for c in one)
+    assert any(c.startswith("event: result") and "4343" in c for c in two)
+    # 4. One analysis, one check-up used.
+    assert analyzer.runs == 1
+    assert db.query(CheckupUsage).filter_by(user_id=user.id).count() == 1

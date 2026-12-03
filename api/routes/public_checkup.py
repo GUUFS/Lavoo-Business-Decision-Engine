@@ -19,6 +19,7 @@ full plan can't be read before signup.
 import asyncio
 import json
 import logging
+import time
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
@@ -88,9 +89,55 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+# Sent first on every stream: an empty comment of 2 KB. Some mobile-network
+# proxies hold back a reply until they have about 2 KB, so without it the
+# page on mobile data could wait for the token while the page on wifi has it.
+STREAM_PADDING = ":" + " " * 2048 + "\n\n"
+# The stream's headers. "no-transform" asks mobile-network proxies not to
+# compress or rewrite the reply (they hold it back to do that).
+STREAM_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+
 # Check-ups still running after their page disconnected. Kept here so Python
 # doesn't throw the unfinished task away; each removes itself when done.
 _running: set[asyncio.Task] = set()
+
+# The page's retry of the same tap (same browser id and event id) -> the token
+# of the check-up that tap started, so a retry after a dropped connection
+# picks that check-up up again instead of starting (and paying for) a second one.
+_started_by_request: dict[str, tuple[str, float]] = {}
+# How long a retry can pick up the earlier check-up (seconds).
+RESUME_FOR_SECONDS = 30 * 60
+
+
+def _request_key(visitor_id: str | None, event_id: str | None) -> str | None:
+    """The key for one tap of the button, or None when the page sent no ids."""
+    if not visitor_id or not event_id:
+        return None
+    return f"{visitor_id}:{event_id}"
+
+
+def _remember_start(key: str | None, token: str) -> None:
+    """Note which check-up this tap started, and forget old taps."""
+    if not key:
+        return
+    now = time.monotonic()
+    # 1. Forget taps older than the resume window, so the list stays small.
+    for old in [k for k, (_, at) in _started_by_request.items() if now - at > RESUME_FOR_SECONDS]:
+        _started_by_request.pop(old, None)
+    # 2. Remember this one.
+    _started_by_request[key] = (token, now)
+
+
+def _earlier_start(db: Session, key: str | None) -> str | None:
+    """The token of the check-up this same tap already started, if it is
+    still running or finished (a failed one is not picked up again)."""
+    if not key or key not in _started_by_request:
+        return None
+    token, at = _started_by_request[key]
+    if time.monotonic() - at > RESUME_FOR_SECONDS:
+        return None
+    row = guest_checkup.find(db, token)
+    return token if row and row.status in ("started", "completed") else None
 
 
 def _task_session() -> Session:
@@ -124,16 +171,29 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
     from decision_engine.agentic_analyzer import create_analyzer
     from decision_engine.tool_discovery import discover_tools_for_analysis
 
-    # 1. Check the text and the free limits, then record the check-up (429 = sign up instead).
+    # 1. The page's automatic retry of a tap whose connection dropped: hand
+    #    back the check-up that tap already started (the page then asks
+    #    GET /{token} until it is ready). No second check-up, no second charge.
+    key = _request_key(body.visitor_id, body.event_id)
+    earlier = _earlier_start(db, key)
+    if earlier:
+        async def resume():
+            """The filler, then the earlier check-up's token, then the end."""
+            yield STREAM_PADDING
+            yield _sse("started", {"token": earlier, "resumed": True})
+        return StreamingResponse(resume(), media_type="text/event-stream", headers=STREAM_HEADERS)
+
+    # 2. Check the text and the free limits, then record the check-up (429 = sign up instead).
     goal = guest_checkup.clean_goal(body.business_goal)
     row = guest_checkup.start(db, goal, body.visitor_id, guest_checkup.hash_ip(_client_ip(request)),
                               body.utm_source, body.utm_campaign)
     # Read these now, while the session still holds the row: once the answer
     # starts streaming, the row object can no longer be read or saved.
     checkup_id, token = row.id, row.token
+    _remember_start(key, token)
     record_event(db, event_id=body.event_id, event_name="StartCheckup",
                  visitor_id=body.visitor_id, campaign=body.utm_campaign)
-    # 2. Tell Meta from the server too that a check-up started (same id as the browser's).
+    # 3. Tell Meta from the server too that a check-up started (same id as the browser's).
     background_tasks.add_task(
         meta_capi.send_event, "StartCheckup", body.event_id, external_id=body.visitor_id,
         ip=_client_ip(request), user_agent=request.headers.get("user-agent"), fbp=body.fbp, fbc=body.fbc,
@@ -155,7 +215,7 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
         shown["teaser"] = True
 
     async def run():
-        """3. The normal analysis, saved with no owner, in its own session."""
+        """4. The normal analysis, saved with no owner, in its own session."""
         task_db = _task_session()
         try:
             result = await create_analyzer(task_db).analyze(user_query=goal, user_id=None,
@@ -178,11 +238,11 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
                 user_agent=request.headers.get("user-agent"), fbp=body.fbp, fbc=body.fbc,
                 source_url=body.page_url, custom_data={"content_name": "check-up"},
             ))
-            # 3a. Only the teaser goes back to the page (unless the early one already did).
+            # 4a. Only the teaser goes back to the page (unless the early one already did).
             if not shown["teaser"]:
                 analysis = task_db.get(BusinessAnalysis, analysis_id)
                 await queue.put(("result", {"token": token, "teaser": guest_checkup.teaser(analysis)}))
-            # 3b. The same follow-up work as a normal check-up (better tool
+            # 4b. The same follow-up work as a normal check-up (better tool
             #     stacks, tool discovery), started separately so the page isn't kept waiting.
             stacks = result["data"].get("recommended_tool_stacks") or []
             if stacks:
@@ -191,7 +251,7 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
                     bottleneck_title=(result["data"].get("primary_bottleneck") or {}).get("title", "")))
             _keep_running(discover_tools_for_analysis(analysis_id, result["data"]))
         except Exception as exc:
-            # 3c. Failed: saved as failed (the free slot is given back) and logged.
+            # 4c. Failed: saved as failed (the free slot is given back) and logged.
             logger.error(f"[guest-checkup] failed: {exc}", exc_info=True)
             guest_checkup.finish(task_db, checkup_id, error=str(exc))
             text = str(exc)
@@ -210,9 +270,11 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
                 task_db.close()
 
     async def stream():
-        """4. Send the token first, then events as they come, with a keep-alive
-        every 4 seconds. If the page goes away, the analysis carries on."""
+        """5. Send the filler and the token first, then events as they come,
+        with a keep-alive every 4 seconds. If the page goes away, the
+        analysis carries on."""
         _keep_running(run())
+        yield STREAM_PADDING
         yield _sse("started", {"token": token})
         while True:
             try:
@@ -224,8 +286,7 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
                 break
             yield _sse(*item)
 
-    return StreamingResponse(stream(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=STREAM_HEADERS)
 
 
 @router.get("/{token}")
