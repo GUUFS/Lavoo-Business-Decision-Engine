@@ -12,6 +12,9 @@ Chop rewards:
   - Comment on Signal →  +5 chops (reversed on comment deletion)
 """
 
+import base64
+import binascii
+import os
 import re
 import unicodedata
 import logging
@@ -103,6 +106,18 @@ def _generate_slug(title: str) -> str:
     value = re.sub(r"[^\w\s-]", "", value).strip().lower()
     value = re.sub(r"[-\s]+", "-", value).strip("-")
     return value or "post"
+
+
+def _slug_follows_title(slug: str | None, title: str | None) -> bool:
+    """True when the slug was made from the title (not typed by the author),
+    so it should change when the title changes (SEO tickets 2, ticket 4).
+
+    Made from the title means: the title's slug, that slug with a "-2" style
+    number added to keep it unique, or the placeholder of an untitled draft."""
+    if not slug:
+        return True
+    base = _generate_slug(title or "")
+    return slug == base or re.fullmatch(re.escape(base) + r"-\d+", slug) is not None or slug.startswith("untitled")
 
 
 def _unique_slug(base_slug: str, db: Session, exclude_id: int = None) -> str:
@@ -244,10 +259,30 @@ def _apply_capped_flag_change(
     )
 
 
-def _format_signal(signal: Signal, current_user_id: int = None, db: Session = None) -> dict:
+# Where the public site fetches cover pictures from (GET /api/signals/{id}/cover).
+PUBLIC_API_URL = os.getenv(
+    "PUBLIC_API_URL", "https://lavoo-business-decision-engine-production.up.railway.app"
+).rstrip("/")
+
+
+def _cover_link(signal: Signal) -> Optional[str]:
+    """The address of a post's uploaded cover picture, or None when it has
+    none. The edit time is added so a changed picture is fetched again."""
+    if not signal.cover_image_data:
+        return None
+    version = int(signal.updated_at.timestamp()) if signal.updated_at else 0
+    return f"{PUBLIC_API_URL}/api/signals/{signal.id}/cover?v={version}"
+
+
+def _format_signal(signal: Signal, current_user_id: int = None, db: Session = None, public: bool = False) -> dict:
     """
     Serialise a Signal ORM object to the standard API response shape.
     Resolves has_liked when a current_user_id is supplied.
+
+    public=True (the public list and post): an uploaded cover picture is
+    sent as a link (cover_image_url), not as the picture itself. Sending the
+    pictures made The Signal's page about 5 MB, very slow on mobile data.
+    The editor screens keep public=False and get the picture data.
     """
     has_liked = False
     if current_user_id and db:
@@ -265,8 +300,8 @@ def _format_signal(signal: Signal, current_user_id: int = None, db: Session = No
         "canonical_url":   canonical_url,
         "excerpt":         signal.excerpt,
         "content":         signal.content,
-        "cover_image_url": signal.cover_image_url,
-        "cover_image_data": signal.cover_image_data,
+        "cover_image_url": (_cover_link(signal) or signal.cover_image_url) if public else signal.cover_image_url,
+        "cover_image_data": None if public else signal.cover_image_data,
         "category":        signal.category,
         "tags":            signal.tags,
         "status":          signal.status,
@@ -399,7 +434,7 @@ async def list_signals(
     )
 
     return {
-        "signals":     [_format_signal(s) for s in signals],
+        "signals":     [_format_signal(s, public=True) for s in signals],
         "total":       total,
         "page":        page,
         "limit":       limit,
@@ -483,7 +518,30 @@ async def get_signal(
         signal,
         current_user_id=current_user.id if current_user else None,
         db=db,
+        public=True,
     )
+
+
+@router.get("/{signal_id}/cover")
+async def get_signal_cover(signal_id: int, db: Session = Depends(get_db)):
+    """A published post's uploaded cover picture, as a picture file the
+    browser can cache (the link carries the edit time, so a cache of a day
+    is safe)."""
+    # 1. Only published posts with an uploaded picture.
+    signal = db.query(Signal).filter(Signal.id == signal_id, Signal.status == "published").first()
+    if not signal or not signal.cover_image_data:
+        raise HTTPException(status_code=404, detail="No cover picture.")
+    # 2. "data:image/webp;base64,...." -> the type and the bytes.
+    match = re.match(r"data:(image/[a-zA-Z0-9.+-]+);base64,(.*)", signal.cover_image_data, re.S)
+    if not match:
+        raise HTTPException(status_code=404, detail="No cover picture.")
+    try:
+        picture = base64.b64decode(match.group(2))
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=404, detail="No cover picture.")
+    # 3. Sent as a file, cached by browsers and proxies for a day.
+    return Response(content=picture, media_type=match.group(1),
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 # ---------------------------------------------------------------------------
@@ -561,7 +619,9 @@ async def update_signal(
 
     - Restricted to the post's author or an admin.
     - Only supplied (non-None) fields are applied — others are left unchanged.
-    - Slug is updated if custom slug is provided, or regenerated if title changes.
+    - Slug is updated if custom slug is provided, or regenerated from the
+      title when the title changes or the post is published (unless the
+      author typed their own slug).
     - published_at is set when status changes to "published" for the first time.
     """
     _require_moderator(current_user)
@@ -588,8 +648,11 @@ async def update_signal(
     if payload.slug is not None and payload.slug.strip():
         base_slug   = _generate_slug(payload.slug)
         signal.slug = _unique_slug(base_slug, db, exclude_id=signal_id)
-    elif payload.title is not None and (not signal.slug or signal.slug == _generate_slug(signal.title)):
-        base_slug   = _generate_slug(payload.title)
+    elif (payload.title is not None or payload.status == "published") and _slug_follows_title(signal.slug, signal.title):
+        # The slug follows the title (it was never typed by the author): it
+        # changes with the title, and is made again from the final title when
+        # the post is published, so a draft's "untitled-draft-8" never goes live.
+        base_slug   = _generate_slug(payload.title if payload.title is not None else signal.title)
         signal.slug = _unique_slug(base_slug, db, exclude_id=signal_id)
 
     if payload.title is not None:

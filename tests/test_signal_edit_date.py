@@ -30,3 +30,29 @@ def test_reading_a_post_keeps_its_edit_date(db):
     # 3. Two views counted; the edit date has not moved.
     assert post.view_count == 2
     assert post.updated_at == EDITED
+
+
+def test_public_posts_link_to_their_cover_instead_of_sending_it(db):
+    """The Signal's page was about 5 MB because every post carried its cover
+    picture. Public answers now carry a link; the link returns the picture."""
+    import base64
+    from api.routes.signals.signals import get_signal_cover, list_signals
+    # 1. A published post with an uploaded cover picture.
+    author = User(name="Editor", email="cover@signal.test", password="x", confirm_password="x")
+    db.add(author)
+    db.flush()
+    picture = b"\x89PNG fake picture bytes"
+    post = Signal(author_id=author.id, title="Cover test", slug="cover-test", content="Body",
+                  status="published", published_at=EDITED, updated_at=EDITED,
+                  cover_image_data="data:image/png;base64," + base64.b64encode(picture).decode())
+    db.add(post)
+    db.flush()
+    # 2. The public list: no picture data, a link to it instead.
+    listed = asyncio.run(list_signals(Response(), page=1, limit=50, category=None, tag=None, featured=None,
+                                      pinned=None, search=None, db=db))
+    mine = next(s for s in listed["signals"] if s["id"] == post.id)
+    assert mine["cover_image_data"] is None
+    assert mine["cover_image_url"].endswith(f"/api/signals/{post.id}/cover?v={int(EDITED.timestamp())}")
+    # 3. The link gives the picture itself.
+    cover = asyncio.run(get_signal_cover(post.id, db))
+    assert cover.body == picture and cover.media_type == "image/png"

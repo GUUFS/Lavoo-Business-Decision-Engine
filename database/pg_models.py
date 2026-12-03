@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr
 from sqlalchemy import Column, Date, DateTime, Float, Integer, String, Text, ForeignKey, JSON, Boolean, DECIMAL, Enum, Numeric, Index, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID, INET, JSONB
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import relationship, synonym
+from sqlalchemy.orm import deferred, relationship, synonym
 from sqlalchemy.sql import func
 from sqlalchemy.sql.sqltypes import VARCHAR
 from datetime import datetime, timezone
@@ -2298,6 +2298,12 @@ class CommunityDiscussion(Base):
     voo_scheduled_for = Column(DateTime(timezone=True), nullable=True)
     voo_reply_id = Column(Integer, ForeignKey("discussion_replies.id", ondelete="SET NULL", use_alter=True, name="fk_community_discussions_voo_reply_id"), nullable=True)
     is_resolved = Column(Boolean, default=False, server_default="false")
+    # Set by an admin: the post is off-topic for Lavoo, so Google never
+    # indexes it (api/services/buildroom_seo.py). Members still see it.
+    # Deferred and with only a database default: never read or written unless
+    # asked for, so the feed and new posts keep working in the moment after a
+    # deploy before startup adds the column.
+    off_topic = deferred(Column(Boolean, server_default="false", nullable=False))
     decision_note = Column(Text, nullable=True)
     chosen_reply_id = Column(Integer, ForeignKey("discussion_replies.id", ondelete="SET NULL", use_alter=True, name="fk_community_discussions_chosen_reply_id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)

@@ -33,6 +33,7 @@ from api.routes.dependencies import get_current_user_optional
 from api.routes.user.missions import _flatten_roadmap_tasks
 from api.cache import get_cached, set_cached, delete_cached
 from api.services.notification_service import NotificationService
+from api.services.buildroom_seo import indexable_posts, is_indexable
 
 from passlib.context import CryptContext
 
@@ -2194,6 +2195,10 @@ def _contains_derogatory_content(text: str) -> bool:
 
 # ─── Pydantic Models ────────────────────────────────────────────────────────
 
+# The same post sent again within this many seconds is a double tap, not a new post.
+DUPLICATE_POST_SECONDS = 30
+
+
 class CreateDiscussionRequest(BaseModel):
     title: str
     content: str
@@ -3241,6 +3246,29 @@ async def create_discussion(
             detail="Your post contains language that isn't allowed in the Lavoo Build Room. Please review your content and try again."
         )
 
+    # A second identical post from the same person within a few seconds is a
+    # double tap on Post (SEO tickets 2, ticket 2: posts 168/170 and 129/130).
+    # Hand back the first post instead of making a copy.
+    just_posted = (
+        db.query(CommunityDiscussion)
+        .filter(
+            CommunityDiscussion.user_id == current_user.id,
+            CommunityDiscussion.title == body.title,
+            CommunityDiscussion.content == body.content,
+            CommunityDiscussion.created_at >= datetime.now(timezone.utc) - timedelta(seconds=DUPLICATE_POST_SECONDS),
+        )
+        .order_by(CommunityDiscussion.id.desc())
+        .first()
+    )
+    if just_posted:
+        return {
+            "success": True,
+            "data": _discussion_dict(just_posted, set(), current_user=current_user),
+            "total_chops": current_user.total_chops or 0,
+            "chops_awarded": 0,
+            "duplicate": True,
+        }
+
     ch = None
     if body.channel_id:
         ch = db.query(CommunityChannel).filter_by(id=body.channel_id).first()
@@ -3486,11 +3514,61 @@ async def get_public_discussion(
         "data": {
             **discussion_data,
             "replies": top_level,
-            "replies_list": list(reply_map.values())
+            "replies_list": list(reply_map.values()),
+            # Whether Google may index this post (api/services/buildroom_seo.py):
+            # the page sets "noindex, follow" when it is False.
+            "indexable": is_indexable(d, [r.content or "" for r in replies_raw]),
+            "off_topic": bool(d.off_topic),
         }
     }
     await set_cached(cache_key, resp, ttl_seconds=60)
     return resp
+
+
+@router.get("/public/indexable-posts")
+async def get_indexable_posts(db: Session = Depends(get_db)):
+    """The Build Room posts Google may index, for the sitemap (app/sitemap.ts).
+    Same rule as each post's "indexable" (api/services/buildroom_seo.py)."""
+    # 1. Cached for 10 minutes: the sitemap is read rarely and the rule is slow-moving.
+    cache_key = "community:indexable_posts"
+    cached = await get_cached(cache_key)
+    if cached is not None:
+        return cached
+    # 2. Work it out and keep it.
+    resp = {"success": True, "data": indexable_posts(db)}
+    await set_cached(cache_key, resp, ttl_seconds=600)
+    return resp
+
+
+class OffTopicRequest(BaseModel):
+    """Mark a post off-topic (never indexed) or back on-topic."""
+    off_topic: bool
+
+
+@router.post("/discussions/{discussion_id}/off-topic")
+async def set_discussion_off_topic(
+    discussion_id: int,
+    body: OffTopicRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Admins only: mark a Build Room post off-topic for Lavoo, so it is
+    always "noindex, follow" and left out of the sitemap (SEO tickets 2,
+    ticket 1). Members still see the post."""
+    # 1. Admins and moderators only.
+    is_mod_or_admin = bool(current_user.is_admin or getattr(current_user, "role", "") in ("moderator", "admin"))
+    if not is_mod_or_admin:
+        raise HTTPException(status_code=403, detail="Only admins can mark posts off-topic.")
+    # 2. Find the post and set the flag.
+    d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Post not found")
+    d.off_topic = body.off_topic
+    db.commit()
+    # 3. The public post and the sitemap list show the change straight away.
+    await delete_cached(f"community:public_post:{discussion_id}")
+    await delete_cached("community:indexable_posts")
+    return {"success": True, "off_topic": d.off_topic}
 
 
 def _resolve_reflection_target(
