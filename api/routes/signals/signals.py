@@ -318,7 +318,10 @@ def _format_signal(signal: Signal, current_user_id: int = None, db: Session = No
         "author": {
             "id":         signal.author.id,
             "name":       signal.author.name,
-            "avatar_url": signal.author.avatar_url,
+            # Public answers leave out a picture stored inside the account
+            # (a ~490 KB "data:" text repeated on every post made the list
+            # 7.5 MB); the page shows the author's initial instead.
+            "avatar_url": None if public and (signal.author.avatar_url or "").startswith("data:") else signal.author.avatar_url,
             "role":       signal.author.role,
         },
     }
@@ -520,6 +523,18 @@ async def get_signal(
         db=db,
         public=True,
     )
+
+
+@router.get("/{signal_id}/slug")
+async def get_signal_slug(signal_id: int, db: Session = Depends(get_db)):
+    """A published post's current slug, and nothing else. The main app's
+    middleware asks this to send old addresses to the current one with a 301
+    and missing posts to a 404 (lavoo_main_app/lib/public-routes.ts). Fast,
+    and it does not count as a view."""
+    row = db.query(Signal.id, Signal.slug).filter(Signal.id == signal_id, Signal.status == "published").first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Signal not found.")
+    return {"id": row.id, "slug": row.slug}
 
 
 @router.get("/{signal_id}/cover")
