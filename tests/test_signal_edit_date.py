@@ -56,3 +56,22 @@ def test_public_posts_link_to_their_cover_instead_of_sending_it(db):
     # 3. The link gives the picture itself.
     cover = asyncio.run(get_signal_cover(post.id, db))
     assert cover.body == picture and cover.media_type == "image/png"
+
+
+def test_the_slug_lookup_is_light_and_does_not_count_a_view(db):
+    """The main app's middleware asks for a post's slug on every old link."""
+    from api.routes.signals.signals import get_signal_slug
+    author = User(name="Editor", email="slug@signal.test", password="x", confirm_password="x",
+                  avatar_url="data:image/png;base64," + "A" * 5000)
+    db.add(author)
+    db.flush()
+    post = Signal(author_id=author.id, title="Slug test", slug="slug-test", content="Body",
+                  status="published", published_at=EDITED, updated_at=EDITED, view_count=0)
+    db.add(post)
+    db.flush()
+    assert asyncio.run(get_signal_slug(post.id, db)) == {"id": post.id, "slug": "slug-test"}
+    db.refresh(post)
+    assert post.view_count == 0
+    # The public post leaves out a picture stored inside the account.
+    public = asyncio.run(get_signal(str(post.id), Response(), db, None))
+    assert public["author"]["avatar_url"] is None
