@@ -820,6 +820,23 @@ async def get_analysis_detail(
         )
 
 
+# Sent first on every stream: an empty 2 KB comment. Some mobile-network
+# proxies hold a reply back until about 2 KB has arrived, which made the
+# check-up look stuck on mobile data while it worked on wifi.
+STREAM_PADDING = ":" + " " * 2048 + "\n\n"
+# "no-transform" asks mobile-network proxies not to compress or rewrite the
+# stream (they hold it back to do that).
+STREAM_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+
+# Logged-in check-ups running now, by (user id, goal text). When the page's
+# connection drops (mobile data) and it asks again with the same text, the
+# new request waits for the one already running instead of starting a
+# second one (and using a second check-up from the weekly allowance).
+# Each entry: {"task": the running analysis, "listeners": pages waiting,
+# "outcome": the final event once it has one}.
+_running_analyses: Dict[tuple, Dict[str, Any]] = {}
+
+
 @router.post("/analyze/stream")
 async def analyze_business_goal_stream(
     request: Request,
@@ -922,14 +939,55 @@ async def analyze_business_goal_stream(
             return StreamingResponse(
                 _cached_stream(),
                 media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                headers=STREAM_HEADERS,
             )
+
+    # The same check-up is already running (the page lost its connection
+    # and asked again): wait for that one and send its result here.
+    run_key = (user_id, business_goal)
+    running = _running_analyses.get(run_key)
+    if running and not running["task"].done():
+        running["listeners"] += 1
+
+        async def _join_stream():
+            """Keep-alives while the earlier run finishes, then its final event."""
+            try:
+                # 1. The filler, then a line so the page knows it was picked up.
+                yield STREAM_PADDING
+                yield f"event: progress\ndata: {json.dumps({'pct': 60, 'msg': 'Picking up your check-up where it left off'})}\n\n"
+                # 2. Wait for the earlier run, with a keep-alive every 4 seconds.
+                while not running["task"].done():
+                    await asyncio.wait({running["task"]}, timeout=4.0)
+                    if not running["task"].done():
+                        yield ": keepalive\n\n"
+                # 3. Its result, error or unsafe message (nothing if it was stopped).
+                outcome = running.get("outcome")
+                if outcome:
+                    event_type = outcome["type"]
+                    payload = {k: v for k, v in outcome.items() if k != "type"}
+                    yield f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
+                else:
+                    yield f"event: error\ndata: {json.dumps({'message': 'The check-up was stopped. Please run it again.'})}\n\n"
+            finally:
+                # This page left too: if nobody is waiting any more, stop the run.
+                running["listeners"] -= 1
+                if running["listeners"] <= 0 and not running["task"].done():
+                    running["task"].cancel()
+
+        return StreamingResponse(_join_stream(), media_type="text/event-stream", headers=STREAM_HEADERS)
 
     # Uses one of this week's checkups; HTTP 429 if none are left. Given
     # back below if the analysis fails or the user leaves before it ends.
     checkup = reserve_checkup(db, db.get(User, user_id))
 
     queue: asyncio.Queue = asyncio.Queue()
+    # This run, so a repeat request from the same page can wait for it.
+    run_entry: Dict[str, Any] = {"task": None, "listeners": 1, "outcome": None}
+
+    async def _finish(item: Dict[str, Any]):
+        """Keep the final event for any page that joins, then send it here."""
+        run_entry["outcome"] = dict(item)
+        await queue.put(item)
 
     async def _progress_callback(pct: int, msg: str):
         await queue.put({"type": "progress", "pct": pct, "msg": msg})
@@ -964,7 +1022,7 @@ async def analyze_business_goal_stream(
             # The micromodel's decision for this checkup -> the diagnosis it led to.
             from decision_engine.clarity_engine import link_analysis
             link_analysis(db, clarity_corpus_id, result["data"].get("analysis_id"), user_id)
-            await queue.put({"type": "result", "data": result["data"]})
+            await _finish({"type": "result", "data": result["data"]})
         except asyncio.CancelledError:
             # The user left before the analysis finished: don't charge them.
             release_checkup(db, checkup, cancelled=True)
@@ -980,15 +1038,22 @@ async def analyze_business_goal_stream(
                     suggestions = _ast.literal_eval(parts[2]) if len(parts) > 2 else []
                 except Exception:
                     suggestions = []
-                await queue.put({"type": "unsafe", "reason": parts[1] if len(parts) > 1 else "This query cannot be processed.", "suggestions": suggestions})
+                await _finish({"type": "unsafe", "reason": parts[1] if len(parts) > 1 else "This query cannot be processed.", "suggestions": suggestions})
             else:
-                await queue.put({"type": "error", "message": err_str})
+                await _finish({"type": "error", "message": err_str})
         finally:
+            # Finished: a new request with the same text starts fresh (or gets the saved result).
+            if _running_analyses.get(run_key) is run_entry:
+                _running_analyses.pop(run_key, None)
             await queue.put(None)
 
     async def _generate():
+        """The filler first, then the events, with a keep-alive every 4 seconds."""
         task = asyncio.create_task(_run_analysis())
+        run_entry["task"] = task
+        _running_analyses[run_key] = run_entry
         try:
+            yield STREAM_PADDING
             while True:
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=4.0)
@@ -1000,12 +1065,16 @@ async def analyze_business_goal_stream(
                 event_type = item.pop("type")
                 yield f"event: {event_type}\ndata: {json.dumps(item)}\n\n"
         finally:
-            task.cancel()
+            # This page left. Stop the analysis (and give the check-up back)
+            # only if no other request from the page is waiting for it.
+            run_entry["listeners"] -= 1
+            if run_entry["listeners"] <= 0:
+                task.cancel()
 
     return StreamingResponse(
         _generate(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers=STREAM_HEADERS,
     )
 
 

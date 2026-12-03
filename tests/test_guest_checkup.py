@@ -368,13 +368,41 @@ def test_a_dropped_connection_does_not_lose_the_check_up(db):
              patch.object(public_checkup, "_task_session", return_value=db):
             response = await public_checkup.run_guest_checkup(body, request, BackgroundTasks(), db)
             stream = response.body_iterator
-            first = await stream.__anext__()          # only the token arrives
+            padding = await stream.__anext__()        # the 2 KB filler for mobile proxies
+            assert padding.startswith(":") and len(padding) > 2048
+            first = await stream.__anext__()          # then only the token arrives
             await stream.aclose()                     # then the connection drops
             await asyncio.gather(*public_checkup._running)   # the analysis carries on
             return first
     token = _parse([asyncio.run(go())])[0][1]["token"]
     found = public_checkup.get_checkup(token, db)["data"]
     assert found["status"] == "completed" and found["teaser"]["primary_problem"]["title"] == "Slow follow-up"
+
+
+def test_a_retry_of_the_same_tap_picks_up_the_running_check_up(db):
+    """Mobile data: the page's stream went quiet, so it retries the same tap
+    (same browser id and event id). The server hands back the check-up that
+    tap started, instead of starting and paying for a second one."""
+    async def go():
+        body, request = _stream_request("v-retry")
+        body.event_id = "evt-retry-1"
+        with patch("decision_engine.agentic_analyzer.create_analyzer", return_value=FakeAnalyzer(db)), \
+             patch("decision_engine.tool_discovery.discover_tools_for_analysis", new=AsyncMock()), \
+             patch.object(public_checkup, "_task_session", return_value=db):
+            # 1. The first tap: the stream drops right after the token.
+            first = await public_checkup.run_guest_checkup(body, request, BackgroundTasks(), db)
+            stream = first.body_iterator
+            chunks = [await stream.__anext__(), await stream.__anext__()]
+            await stream.aclose()
+            await asyncio.gather(*public_checkup._running)
+            # 2. The retry of the same tap.
+            again = await public_checkup.run_guest_checkup(body, request, BackgroundTasks(), db)
+            return chunks, [chunk async for chunk in again.body_iterator]
+    first_chunks, retry_chunks = asyncio.run(go())
+    token = _parse(first_chunks)[0][1]["token"]
+    # 3. Same token, marked as resumed, and only one check-up recorded.
+    assert _parse(retry_chunks) == [("started", {"token": token, "resumed": True})]
+    assert db.query(GuestCheckup).filter_by(visitor_id="v-retry").count() == 1
 
 
 def test_status_shows_running_and_failed_without_a_teaser(db):
