@@ -203,6 +203,9 @@ def test_different_founders_stopping_at_step_one_receive_distinct_insights():
         assert fallback_a["insight"] != fallback_b["insight"]
         assert "No validated pain from finance leads" in fallback_a["insight"]
         assert "Buyers hesitate on first-order trust" in fallback_b["insight"]
+        assert "\n" not in fallback_a["insight"] and "\n" not in fallback_b["insight"]
+        assert len(fallback_a["insight"].split()) <= 55
+        assert len(fallback_b["insight"].split()) <= 55
         assert "\u2014" not in fallback_a["insight"] and "\u2013" not in fallback_a["insight"]
         assert "\u2014" not in fallback_b["insight"] and "\u2013" not in fallback_b["insight"]
     finally:
@@ -309,15 +312,11 @@ def test_voo_study_llm_persistence_caching_and_refresh_api():
         def fake_llm(system_prompt, user_prompt, **kwargs):
             calls.append({"user_prompt": user_prompt, "kwargs": kwargs})
             payload = {
-                "badge": "EXECUTION STUDY",
                 "type": "stalled",
-                "insight": f"Run #{len(calls)}: Across your UK creator membership Check-up, Day 1 trial-to-paid audit is overdue while your 3-day login streak continues.",
-                "study_summary": "Study tracks trial conversion friction and login cadence without step completion.",
-                "observations": [
-                    "1 Check-up diagnosing trial-to-paid clarity.",
-                    "0 mission steps closed while login streak stands at 3 days.",
-                ],
-                "next_move": "Inspect the last 5 trial signups and record where each paused.",
+                "insight": (
+                    f"Run #{len(calls)}: Three-day login streak active, yet Day 1 on your UK creator "
+                    "membership Check-up sits overdue. Audit landing page drop-off today before adding steps."
+                ),
             }
             return json.dumps(payload), "grok-4.3"
 
