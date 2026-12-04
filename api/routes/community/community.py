@@ -4875,22 +4875,25 @@ async def get_user_profile(
                 "created_at": d.created_at.isoformat() if d.created_at else None
             })
 
-    # Enforce expertise 5-item limit
-    raw_expertise = getattr(user, "expertise", None) or ["Product design", "Community", "No-code", "Brand", "Growth loops"]
-    expertise_limited = raw_expertise[:5] if isinstance(raw_expertise, list) else []
+    # Enforce expertise 5-item limit without fabricating placeholder profile fields
+    raw_expertise = getattr(user, "expertise", None) or []
+    expertise_limited = [str(x).strip() for x in raw_expertise[:5] if isinstance(x, str) and str(x).strip()] if isinstance(raw_expertise, list) else []
+    raw_open_to = getattr(user, "open_to", None) or []
+    open_to_clean = [str(x).strip() for x in raw_open_to if isinstance(x, str) and str(x).strip()] if isinstance(raw_open_to, list) else []
+    raw_wins = getattr(user, "recent_wins", None) or []
+    wins_clean = [str(x).strip() for x in raw_wins if isinstance(x, str) and str(x).strip()] if isinstance(raw_wins, list) else []
 
     return {"success": True, "data": {
         "id": user.id,
         "name": user.name or "Member",
+        "username": getattr(user, "username", None) or re.sub(r'[^a-zA-Z0-9]', '', (user.name or 'user').lower()),
         "email": user.email if is_owner else None,
-        "company_name": user.company_name or "Lavoo Creators",
-        "industry": user.industry or "Software",
-        "location": getattr(user, "location", None) or "Lagos, NG",
-        "venture_stage": getattr(user, "venture_stage", None) or "Pre-revenue",
-        "bio": getattr(user, "bio", None),
-        "role": getattr(user, "role", None) or "normal_user",
-        "is_admin": bool(getattr(user, "is_admin", False)),
-        "is_staff": bool(getattr(user, "is_staff", False)),
+        "company_name": user.company_name or "",
+        "industry": user.industry or "",
+        "location": getattr(user, "location", None) or "",
+        "venture_stage": getattr(user, "venture_stage", None) or "",
+        "bio": getattr(user, "bio", None) or "",
+        "avatar_url": getattr(user, "avatar_url", None),
         "total_chops": user.total_chops or 0,
         "post_count": posts_count,
         "subscription_status": user.subscription_status or "Free",
@@ -4911,8 +4914,8 @@ async def get_user_profile(
         "badges": badges[:5],
         "all_badges": badges,
         "expertise": expertise_limited,
-        "open_to": getattr(user, "open_to", None) or ["Weekly decision swaps", "Co-founder conversations", "Beta testing partnerships", "Warm intros to creators"],
-        "recent_wins": getattr(user, "recent_wins", None) or ["Crossed 40 activated beta founders", "Shipped the Build Room v2 prototype", "Featured as top contributor this month"],
+        "open_to": open_to_clean,
+        "recent_wins": wins_clean,
         "pinned_posts": pinned_posts,
         "joined_at": user.created_at.isoformat() if getattr(user, "created_at", None) else None,
     }}
@@ -4969,7 +4972,7 @@ async def search_community_users(
                     "name": name_val or "Member",
                     "username": username_val,
                     "avatar_url": u.avatar_url,
-                    "company_name": u.company_name or "Lavoo Creators",
+                    "company_name": u.company_name or "",
                     "is_bot": False,
                     "is_verified": bool(getattr(u, "is_admin", False) or getattr(u, "is_staff", False))
                 })

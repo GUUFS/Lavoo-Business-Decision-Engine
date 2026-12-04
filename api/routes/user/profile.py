@@ -40,6 +40,22 @@ class PrivacyToggleRequest(BaseModel):
     hide_public_metrics: bool
 
 
+def _clean_optional_str(value: Optional[str], max_len: Optional[int] = None) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_len] if max_len else cleaned
+
+
+def _clean_str_list(items: Optional[List[str]], limit: Optional[int] = None) -> List[str]:
+    if not isinstance(items, list):
+        return []
+    cleaned = [str(item).strip() for item in items if isinstance(item, str) and str(item).strip()]
+    return cleaned[:limit] if limit is not None else cleaned
+
+
 @router.get("")
 def get_profile(
     current_user: User = Depends(get_current_user),
@@ -67,18 +83,23 @@ def get_profile(
                 "created_at": d.created_at.isoformat() if d.created_at else None
             })
 
-    username_val = getattr(current_user, 'username', None) or re.sub(r'[^a-zA-Z0-9]', '', current_user.name.lower() if current_user.name else 'user')
+    saved_username = getattr(current_user, 'username', None)
+    username_val = saved_username or re.sub(r'[^a-zA-Z0-9]', '', current_user.name.lower() if current_user.name else 'user')
+    raw_expertise = getattr(current_user, 'expertise', None)
+    raw_open_to = getattr(current_user, 'open_to', None)
+    raw_wins = getattr(current_user, 'recent_wins', None)
 
     return {
         "id": current_user.id,
         "name": current_user.name,
         "username": username_val,
+        "has_custom_username": bool(saved_username),
         "email": current_user.email,
-        "company_name": current_user.company_name or "Lavoo Creators",
-        "industry": current_user.industry or "Software",
-        "location": getattr(current_user, 'location', None) or "Lagos, NG",
-        "venture_stage": getattr(current_user, 'venture_stage', None) or "Pre-revenue",
-        "bio": current_user.bio,
+        "company_name": current_user.company_name or "",
+        "industry": current_user.industry or "",
+        "location": getattr(current_user, 'location', None) or "",
+        "venture_stage": getattr(current_user, 'venture_stage', None) or "",
+        "bio": current_user.bio or "",
         "avatar_url": current_user.avatar_url,
         "role": getattr(current_user, 'role', 'normal_user') or 'normal_user',
         "is_admin": bool(getattr(current_user, 'is_admin', False)),
@@ -105,9 +126,9 @@ def get_profile(
         "login_streak": current_user.login_streak or 0,
         "hide_public_metrics": getattr(current_user, 'hide_public_metrics', False),
         "referral_code": current_user.referral_code or "",
-        "expertise": getattr(current_user, 'expertise', None) or ["Product design", "Community", "No-code", "Brand", "Growth loops"],
-        "open_to": getattr(current_user, 'open_to', None) or ["Weekly decision swaps", "Co-founder conversations", "Beta testing partnerships", "Warm intros to creators"],
-        "recent_wins": getattr(current_user, 'recent_wins', None) or ["Crossed 40 activated beta founders", "Shipped the Build Room v2 prototype", "Featured as top contributor this month"],
+        "expertise": _clean_str_list(raw_expertise, limit=5),
+        "open_to": _clean_str_list(raw_open_to),
+        "recent_wins": _clean_str_list(raw_wins),
         "pinned_posts": pinned_posts,
         "pinned_ids": pinned_ids,
         "created_at": current_user.created_at.isoformat() if current_user.created_at else None,
@@ -122,38 +143,45 @@ def update_profile(
 ):
     """Update user profile"""
     try:
-        # Strict validation: expertise tags cannot exceed 5 items
         if profile_data.expertise is not None and len(profile_data.expertise) > 5:
             raise HTTPException(status_code=400, detail="Expertise list cannot exceed 5 items.")
 
-        # Update fields if provided
         if profile_data.name is not None:
-            current_user.name = profile_data.name
+            clean_name = profile_data.name.strip()
+            if not clean_name:
+                raise HTTPException(status_code=400, detail="Full name cannot be empty.")
+            current_user.name = clean_name
         if profile_data.username is not None and profile_data.username.strip():
             clean_username = re.sub(r'[^a-zA-Z0-9_]', '', profile_data.username.strip().lower())
-            existing = db.query(User).filter(User.username == clean_username, User.id != current_user.id).first()
-            if existing:
-                raise HTTPException(status_code=400, detail="Username is already taken.")
-            current_user.username = clean_username
+            if not clean_username:
+                raise HTTPException(status_code=400, detail="Username must use letters, numbers, or underscores.")
+            if clean_username != (getattr(current_user, 'username', None) or ''):
+                existing = db.query(User).filter(User.username == clean_username, User.id != current_user.id).first()
+                if existing:
+                    raise HTTPException(status_code=400, detail="Username is already taken.")
+                current_user.username = clean_username
         if profile_data.company_name is not None:
-            current_user.company_name = profile_data.company_name
+            current_user.company_name = _clean_optional_str(profile_data.company_name, 255)
         if profile_data.industry is not None:
-            current_user.industry = profile_data.industry
+            current_user.industry = _clean_optional_str(profile_data.industry, 100)
         if profile_data.location is not None:
-            current_user.location = profile_data.location
+            current_user.location = _clean_optional_str(profile_data.location, 100)
         if profile_data.venture_stage is not None:
-            current_user.venture_stage = profile_data.venture_stage
+            current_user.venture_stage = _clean_optional_str(profile_data.venture_stage, 100)
         if profile_data.bio is not None:
-            current_user.bio = profile_data.bio
+            current_user.bio = _clean_optional_str(profile_data.bio)
         if profile_data.expertise is not None:
-            current_user.expertise = profile_data.expertise
+            current_user.expertise = _clean_str_list(profile_data.expertise, limit=5)
         if profile_data.open_to is not None:
-            current_user.open_to = profile_data.open_to
+            current_user.open_to = _clean_str_list(profile_data.open_to)
         if profile_data.recent_wins is not None:
-            current_user.recent_wins = profile_data.recent_wins
+            current_user.recent_wins = _clean_str_list(profile_data.recent_wins)
 
         db.commit()
         db.refresh(current_user)
+
+        saved_username = getattr(current_user, 'username', None)
+        username_val = saved_username or re.sub(r'[^a-zA-Z0-9]', '', current_user.name.lower() if current_user.name else 'user')
 
         return {
             "success": True,
@@ -161,15 +189,18 @@ def update_profile(
             "data": {
                 "id": current_user.id,
                 "name": current_user.name,
+                "username": username_val,
+                "has_custom_username": bool(saved_username),
                 "email": current_user.email,
-                "company_name": current_user.company_name,
-                "industry": current_user.industry,
-                "location": current_user.location,
-                "venture_stage": current_user.venture_stage,
-                "bio": current_user.bio,
-                "expertise": current_user.expertise,
-                "open_to": current_user.open_to,
-                "recent_wins": current_user.recent_wins,
+                "company_name": current_user.company_name or "",
+                "industry": current_user.industry or "",
+                "location": current_user.location or "",
+                "venture_stage": current_user.venture_stage or "",
+                "bio": current_user.bio or "",
+                "avatar_url": current_user.avatar_url,
+                "expertise": current_user.expertise or [],
+                "open_to": current_user.open_to or [],
+                "recent_wins": current_user.recent_wins or [],
                 "subscription_status": current_user.subscription_status or "Free",
             }
         }

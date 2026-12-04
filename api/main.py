@@ -1288,8 +1288,8 @@ def run_heavy_schema_migrations():
                 ALTER TABLE users
                 ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE,
                 ADD COLUMN IF NOT EXISTS department VARCHAR(100),
-                ADD COLUMN IF NOT EXISTS location VARCHAR(100) DEFAULT 'Nigeria',
-                ADD COLUMN IF NOT EXISTS bio TEXT DEFAULT 'IT Operations',
+                ADD COLUMN IF NOT EXISTS location VARCHAR(100),
+                ADD COLUMN IF NOT EXISTS bio TEXT,
                 ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN DEFAULT FALSE,
                 ADD COLUMN IF NOT EXISTS email_notifications BOOLEAN DEFAULT TRUE,
                 ADD COLUMN IF NOT EXISTS company_name VARCHAR(255),
@@ -1773,7 +1773,7 @@ def run_heavy_schema_migrations():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS open_to JSON DEFAULT '[]'",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS recent_wins JSON DEFAULT '[]'",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS current_goal TEXT",
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS venture_stage VARCHAR(100) DEFAULT 'Pre-revenue'",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS venture_stage VARCHAR(100)",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(100)",
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS tagged_user_ids JSON DEFAULT '[]'",
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS visibility VARCHAR(30) DEFAULT 'public'",
@@ -2046,6 +2046,10 @@ async def startup_event():
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_user_id ON acquisition_events (user_id)"))
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_campaign ON acquisition_events (campaign)"))
                 _sync_db.execute(text("ALTER TABLE ai_tools ADD COLUMN IF NOT EXISTS embedding TEXT"))
+                # Stop new users from inheriting legacy hardcoded column defaults.
+                _sync_db.execute(text("ALTER TABLE users ALTER COLUMN location DROP DEFAULT"))
+                _sync_db.execute(text("ALTER TABLE users ALTER COLUMN venture_stage DROP DEFAULT"))
+                _sync_db.execute(text("ALTER TABLE users ALTER COLUMN bio DROP DEFAULT"))
                 # Build Room posts an admin marked off-topic: never indexed (api/services/buildroom_seo.py).
                 _sync_db.execute(text("ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS off_topic BOOLEAN NOT NULL DEFAULT FALSE"))
                 _sync_db.execute(text("""
