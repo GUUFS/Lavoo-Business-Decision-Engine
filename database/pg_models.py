@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr
 from sqlalchemy import Column, Date, DateTime, Float, Integer, String, Text, ForeignKey, JSON, Boolean, DECIMAL, Enum, Numeric, Index, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID, INET, JSONB
 from sqlalchemy.ext.hybrid import hybrid_property
-from sqlalchemy.orm import relationship, synonym
+from sqlalchemy.orm import deferred, relationship, synonym
 from sqlalchemy.sql import func
 from sqlalchemy.sql.sqltypes import VARCHAR
 from datetime import datetime, timezone
@@ -82,6 +82,13 @@ class User(Base):
     # its own flag rather than a third value of that single-select column.
     is_staff = Column(Boolean, default=False)
 
+    # Admin team (api/services/admin_access.py): which admin role this
+    # admin has (what they may see and do in the admin panel), and their job
+    # title ("Backend Developer", "CFO"). An admin with no role is an Owner
+    # (full access), so the original admin keeps working as before.
+    admin_role_id = Column(Integer, ForeignKey("admin_roles.id", ondelete="RESTRICT"), nullable=True, index=True)
+    admin_title = Column(String(120), nullable=True)
+
     # Community role — distinct from is_admin (platform access vs. community standing).
     # Valid values: UserRole.NORMAL ("normal_user"), UserRole.MODERATOR ("moderator").
     role = Column(String(20), nullable=False, server_default=UserRole.NORMAL.value, default=UserRole.NORMAL.value)
@@ -124,6 +131,13 @@ class User(Base):
     # Flutterwave card token — captured from data.card.token in the verify
     # response so the card can be charged off-session for renewals.
     flutterwave_card_token = Column(String(500), nullable=True)
+    # The customer ticked "Save my card and renew automatically" on their
+    # latest payment (subscriptions/card_consent.py). Off = no card is kept
+    # and nothing is ever charged without them.
+    auto_renew = Column(Boolean, nullable=False, default=False, server_default="false")
+    # When their Stripe subscriptions were last set not to renew by themselves
+    # (card_consent.sweep_unconsented); empty = still to check.
+    renewals_stopped_at = Column(DateTime(timezone=True), nullable=True)
     # Founding members: everyone who paid a founding price (any payment
     # before SystemSettings.founding_monthly_ends_at). founding_number is
     # their place in line (1 = first). See subscriptions/founding.py.
@@ -134,6 +148,12 @@ class User(Base):
     # subscriptions/beta_billing.py). subscription_plan holds the period.
     preferred_currency = Column(String(3), nullable=True)
     preferred_plan_tier = Column(String(20), nullable=True)
+    # Which ad brought this person (copied from their ad check-up when they claim it).
+    utm_source = Column(String(100), nullable=True)
+    utm_campaign = Column(String(150), nullable=True)
+    # First-touch signup channel used by the admin acquisition report.
+    # facebook_ad | referral | normal_signup
+    acquisition_source = Column(String(32), nullable=False, default="normal_signup", server_default="normal_signup")
 
     # Business profile fields
     company_name = Column(String(255), nullable=True)
@@ -304,6 +324,11 @@ class ClarityCorpus(Base):
     person_note = Column(Text, nullable=True)
     person_checked_at = Column(DateTime(timezone=True), nullable=True)
     person_checked_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Can a founder's answers be copied for other founders? (answer_trust.py)
+    # None: not answered, or saved before this check. False: not trusted, and
+    # answer_flag says why ('junk: keyboard mash', 'over_daily_limit').
+    answer_trusted = Column(Boolean, nullable=True)
+    answer_flag = Column(String(60), nullable=True)
 
 
 class ClarityTeacherRun(Base):
@@ -430,7 +455,8 @@ class BusinessAnalysis(Base):
     __tablename__ = "business_analyses"
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    # Empty only for an ad checkup run before signup (GuestCheckup), until the visitor signs up and claims it.
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     # Original user input
     business_goal = Column(Text, nullable=False)  # Original user query
@@ -486,7 +512,8 @@ class SaveCardRequest(BaseModel):
     currency: str           # required — USD | GBP | NGN
     plan_type: str          # required — monthly | quarterly | yearly
     plan_tier: str = "pro"  # pro | premium
-    save_card: bool = True  # False = charge this period only, never auto-renew
+    # Off unless the customer ticked the box: charge this period only, never auto-renew.
+    save_card: bool = False
 
 
 class UserResponse(BaseModel):
@@ -635,6 +662,10 @@ class AuthResponse(BaseModel):
     card_brand: str | None = None
     card_exp_month: int | None = None
     card_exp_year: int | None = None
+    # May they use the Decision Engine right now (api/routes/dependencies.py
+    # has_decision_engine_access), and when that ends if it's only the free trial.
+    decision_engine_access: bool | None = None
+    decision_engine_access_ends_at: str | None = None
 
 
 # Paypal payment gateway
@@ -737,7 +768,8 @@ class CreateSubscriptionRequest(BaseModel):
     plan_tier: str = "pro"  # pro | premium
     currency: Optional[str] = "USD"
     billing_details: Optional[Dict] = None
-    save_card: bool = True  # False = charge this period only, never auto-renew
+    # Off unless the customer ticked the box: charge this period only, never auto-renew.
+    save_card: bool = False
 
 
 class ConfirmSubscriptionRequest(BaseModel):
@@ -1052,6 +1084,8 @@ class PendingSignup(Base):
     confirm_password_hash = Column(String, nullable=False)
     company_name = Column(String, nullable=True)
     referrer_code = Column(String, nullable=True)
+    utm_source = Column(String(100), nullable=True)
+    utm_campaign = Column(String(150), nullable=True)
     verification_code = Column(String(6), nullable=False)
     code_expires_at = Column(DateTime(timezone=True), nullable=False)
     attempts = Column(Integer, default=0)  # failed verify attempts against this code
@@ -1160,6 +1194,24 @@ class CommissionPayoutAttempt(Base):
     last_tried_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class AdminRole(Base):
+    """A job role in the admin team (api/services/admin_access.py): which
+    admin areas its members may VIEW and which they may MANAGE (change).
+
+    `permissions` is a list like ["revenue.view", "users.manage"]; manage
+    includes view. The Owner role is a system role: it always has full
+    access and can't be edited or deleted."""
+    __tablename__ = "admin_roles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(80), nullable=False, unique=True)
+    description = Column(String(300), nullable=True)
+    permissions = Column(JSON, nullable=False, default=list)
+    is_system = Column(Boolean, nullable=False, default=False, server_default="false")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class AdminActivity(Base):
     """A stamp for every change an admin made from the admin end: who, what,
     when, and whether it worked (api/services/admin_activity.py). Request
@@ -1171,6 +1223,8 @@ class AdminActivity(Base):
     # Name and email at the time, kept even if the admin account changes later.
     admin_name = Column(String(255), nullable=True)
     admin_email = Column(String(255), nullable=True)
+    # Their admin role at the time ("Owner", "Finance"), so the log shows who acted in what capacity.
+    admin_role = Column(String(80), nullable=True)
     method = Column(String(10), nullable=False)
     path = Column(String(500), nullable=False)
     query = Column(String(500), nullable=True)
@@ -1178,6 +1232,63 @@ class AdminActivity(Base):
     status_code = Column(Integer, nullable=False)
     succeeded = Column(Boolean, nullable=False, default=True)
     ip_address = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class GuestCheckup(Base):
+    """A checkup run from the ad landing page (lavoo.io/checkup) before the
+    visitor has an account (decision_engine/guest_checkup.py).
+
+    The analysis is saved with no owner. The visitor sees only "What to fix
+    first"; signing up claims it with the secret `token`, which makes them
+    its owner. Unclaimed ones are deleted after KEEP_UNCLAIMED_DAYS."""
+    __tablename__ = "guest_checkups"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token = Column(String(64), unique=True, index=True, nullable=False)  # the secret claim code
+    visitor_id = Column(String(64), index=True, nullable=True)           # random id the browser keeps
+    ip_hash = Column(String(64), index=True, nullable=True)              # hashed, never the raw IP
+    business_goal = Column(Text, nullable=False)
+    # started | completed | failed | claimed
+    status = Column(String(20), nullable=False, default="started")
+    error = Column(Text, nullable=True)
+    analysis_id = Column(Integer, ForeignKey("business_analyses.id", ondelete="SET NULL"), nullable=True)
+    utm_source = Column(String(100), nullable=True)                      # e.g. facebook
+    utm_campaign = Column(String(150), nullable=True)
+    claimed_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    claimed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class AcquisitionEvent(Base):
+    """Deduplicated check-up funnel events captured by Lavoo itself."""
+    __tablename__ = "acquisition_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String(100), nullable=False, unique=True, index=True)
+    event_name = Column(String(40), nullable=False, index=True)
+    visitor_id = Column(String(64), nullable=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    campaign = Column(String(150), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class CheckupFailure(Base):
+    """One ad check-up that went wrong, with the reason
+    (decision_engine/guest_checkup.py record_failure).
+
+    `source` is "server" (the analysis itself failed) or "browser" (the page
+    lost the connection before the server could answer). When more than 3
+    happen in an hour the admin gets one email; `alerted` marks the failure
+    that triggered it, so the next email waits an hour."""
+    __tablename__ = "checkup_failures"
+
+    id = Column(Integer, primary_key=True, index=True)
+    source = Column(String(20), nullable=False)                          # server | browser
+    reason = Column(Text, nullable=False)
+    checkup_id = Column(Integer, ForeignKey("guest_checkups.id", ondelete="SET NULL"), nullable=True)
+    visitor_id = Column(String(64), nullable=True)
+    alerted = Column(Boolean, nullable=False, default=False, server_default="false")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
@@ -2187,6 +2298,12 @@ class CommunityDiscussion(Base):
     voo_scheduled_for = Column(DateTime(timezone=True), nullable=True)
     voo_reply_id = Column(Integer, ForeignKey("discussion_replies.id", ondelete="SET NULL", use_alter=True, name="fk_community_discussions_voo_reply_id"), nullable=True)
     is_resolved = Column(Boolean, default=False, server_default="false")
+    # Set by an admin: the post is off-topic for Lavoo, so Google never
+    # indexes it (api/services/buildroom_seo.py). Members still see it.
+    # Deferred and with only a database default: never read or written unless
+    # asked for, so the feed and new posts keep working in the moment after a
+    # deploy before startup adds the column.
+    off_topic = deferred(Column(Boolean, server_default="false", nullable=False))
     decision_note = Column(Text, nullable=True)
     chosen_reply_id = Column(Integer, ForeignKey("discussion_replies.id", ondelete="SET NULL", use_alter=True, name="fk_community_discussions_chosen_reply_id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)

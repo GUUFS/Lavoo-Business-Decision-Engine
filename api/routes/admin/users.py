@@ -1,13 +1,17 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, or_
 from datetime import datetime, timedelta, timezone
 
 from database.pg_connections import get_db
-from database.pg_models import User, Subscriptions, BusinessAnalysis
+from database.pg_models import User, Subscriptions, BusinessAnalysis, GuestCheckup, AcquisitionEvent
 from api.routes.dependencies import admin_required
 
 router = APIRouter(prefix="/control/users", tags=["admin-users"])
+
+# From this day the check-up page sends ViewContent only when a visitor engages
+# (scrolls halfway or uses the form); before it, ViewContent meant "opened".
+ENGAGED_SINCE = datetime(2026, 12, 2, tzinfo=timezone.utc)
 
 import logging
 
@@ -59,6 +63,45 @@ def to_naive_utc(dt: datetime) -> datetime:
     if dt.tzinfo is not None:
         return dt.replace(tzinfo=None)
     return dt
+
+
+def access_left(db: Session, user: User, now: datetime | None = None) -> dict:
+    """How long a user keeps Premium access, for the admin user details.
+
+    Looks at every way a user can have access and takes the one that ends
+    LAST: the latest paid plan (its newest payment, or the user's own
+    expiry date), Partner Premium, and the free trial. Premium forever has
+    no end. Returns {"days_remaining", "access_type", "access_ends_at"};
+    days_remaining is None for Premium forever and 0 when nothing is left.
+    """
+    now = to_naive_utc(now or datetime.now(timezone.utc))
+    # 1. Premium forever: no end date at all.
+    if getattr(user, "lifetime_premium", False):
+        return {"days_remaining": None, "access_type": "Premium forever", "access_ends_at": None}
+    # 2. The newest successful payment's end date.
+    latest_paid = (
+        db.query(Subscriptions)
+        .filter(Subscriptions.user_id == user.id,
+                Subscriptions.status.in_(("completed", "active", "paid", "successful", "succeeded")),
+                Subscriptions.end_date.isnot(None))
+        .order_by(Subscriptions.end_date.desc())
+        .first()
+    )
+    # 3. Every candidate end date, with what kind of access it is.
+    candidates = [
+        (latest_paid.end_date if latest_paid else None, "Paid plan"),
+        (user.subscription_expires_at, "Paid plan"),
+        (getattr(user, "partner_premium_until", None), "Partner"),
+        (getattr(user, "grace_period_ends_at", None), "Free trial"),
+    ]
+    dated = [(to_naive_utc(end), kind) for end, kind in candidates if end is not None]
+    if not dated:
+        return {"days_remaining": 0, "access_type": None, "access_ends_at": None}
+    # 4. The one that ends last; whole days left, never below 0.
+    end, kind = max(dated, key=lambda pair: pair[0])
+    if end <= now:
+        return {"days_remaining": 0, "access_type": None, "access_ends_at": end.isoformat() + "Z"}
+    return {"days_remaining": (end - now).days, "access_type": kind, "access_ends_at": end.isoformat() + "Z"}
 
 
 def is_user_inactive(user: User) -> bool:
@@ -117,6 +160,90 @@ async def get_user_stats(
     except Exception as e:
         print(f"Error in user stats: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/acquisition/funnel")
+async def get_acquisition_funnel(
+    days: int = Query(30, ge=1, le=365),
+    current_user: User = Depends(admin_required),
+    db: Session = Depends(get_db),
+):
+    """Unique people at each completed step of the check-up acquisition path."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    campaign_people: dict[str, dict[str, set[str]]] = {}
+    totals: dict[str, set[str]] = {
+        "landing_page_opened": set(),
+        "landing_page_engaged": set(),
+        "checkup_accepted": set(),
+        "analysis_completed": set(),
+        "result_viewed": set(),
+        "signup_gate_viewed": set(),
+        "registered_from_ad": set(),
+    }
+
+    def add(stage: str, campaign: str | None, person: str) -> None:
+        totals[stage].add(person)
+        label = campaign or "Unattributed"
+        campaign_people.setdefault(label, {}).setdefault(stage, set()).add(person)
+
+    # LandingOpen = the page opened. ViewContent = the visitor engaged (scrolled
+    # halfway or used the form); before ENGAGED_SINCE it fired on every open, so
+    # older ViewContent rows count as "opened" only.
+    tracked_names = {"LandingOpen", "ViewContent", "ViewResult", "ViewGate", "CompleteRegistration"}
+    tracked_rows = db.query(AcquisitionEvent).filter(
+        AcquisitionEvent.created_at >= since,
+        AcquisitionEvent.event_name.in_(tracked_names),
+    ).all()
+    stage_by_event = {
+        "LandingOpen": "landing_page_opened",
+        "ViewContent": "landing_page_opened",
+        "ViewResult": "result_viewed",
+        "ViewGate": "signup_gate_viewed",
+        "CompleteRegistration": "registered_from_ad",
+    }
+    for row in tracked_rows:
+        if row.event_name == "CompleteRegistration" and row.user_id:
+            person = f"user:{row.user_id}"
+        else:
+            person = f"visitor:{row.visitor_id}" if row.visitor_id else f"event:{row.event_id}"
+        add(stage_by_event[row.event_name], row.campaign, person)
+        # A ViewContent from ENGAGED_SINCE on also means the visitor engaged.
+        created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
+        if row.event_name == "ViewContent" and created >= ENGAGED_SINCE:
+            add("landing_page_engaged", row.campaign, person)
+
+    checkups = db.query(GuestCheckup).filter(GuestCheckup.created_at >= since).all()
+    for row in checkups:
+        person = f"visitor:{row.visitor_id}" if row.visitor_id else f"checkup:{row.id}"
+        add("checkup_accepted", row.utm_campaign, person)
+        if row.status in ("completed", "claimed") and row.analysis_id:
+            add("analysis_completed", row.utm_campaign, person)
+
+    source_counts = dict(
+        db.query(User.acquisition_source, func.count(User.id))
+        .filter(User.created_at >= since)
+        .group_by(User.acquisition_source)
+        .all()
+    )
+    campaign_rows = [
+        {"campaign": name, **{stage: len(people) for stage, people in stages.items()}}
+        for name, stages in campaign_people.items()
+    ]
+    campaign_rows.sort(key=lambda row: row.get("registered_from_ad", 0), reverse=True)
+
+    return {
+        "days": days,
+        "from": since.isoformat(),
+        "to": datetime.now(timezone.utc).isoformat(),
+        "stages": {name: len(people) for name, people in totals.items()},
+        "campaigns": campaign_rows,
+        "signup_sources": {
+            "facebook_ad": int(source_counts.get("facebook_ad", 0)),
+            "referral": int(source_counts.get("referral", 0)),
+            "normal_signup": int(source_counts.get("normal_signup", 0)),
+        },
+        "ad_delivery_note": "Reach and impressions are reported by Meta Ads Manager; the website cannot observe ad impressions.",
+    }
 
 
 # ── List route (empty string = /control/users) ────────────────────────────────
@@ -221,6 +348,8 @@ async def get_users(
                     "is_active": user.is_active,
                     "created_at": user.created_at.isoformat() if user.created_at else None,
                     "joinDate": user.created_at.strftime("%Y-%m-%d") if user.created_at else None,
+                    "acquisition_source": user.acquisition_source or "normal_signup",
+                    "utm_campaign": user.utm_campaign,
                     "lastActive": last_active,
                     "last_active": last_active,
                     "analyses": analysis_count,
@@ -255,19 +384,10 @@ async def get_user_details(
     from api.utils.sub_utils import sync_user_subscription
     user = sync_user_subscription(db, user)
 
-    days_remaining = 0
-    if user.subscription_status == "active" and user.subscriptions:
-        first_sub = (
-            db.query(Subscriptions)
-            .filter(Subscriptions.user_id == user.id)
-            .order_by(Subscriptions.created_at.asc(), Subscriptions.id.asc())
-            .first()
-        )
-        if first_sub and first_sub.end_date:
-            # ✅ Normalize both sides to naive UTC before comparing
-            end_date = to_naive_utc(first_sub.end_date)
-            delta = end_date - datetime.utcnow()
-            days_remaining = max(0, delta.days)
+    # How long this user's access lasts (it used to read the OLDEST payment,
+    # whose end date is in the past for anyone who renewed: always 0).
+    access = access_left(db, user)
+    days_remaining = access["days_remaining"]
 
     from database.pg_models import Referral
     referrals = db.query(Referral).filter(Referral.referrer_id == user.id).all()
@@ -326,10 +446,17 @@ async def get_user_details(
         "insight_read_chops": user.insight_reading_chops or 0,
         "insight_share_chops": user.insight_sharing_chops or 0,
         "referral_code": user.referral_code,
+        "acquisition_source": user.acquisition_source or "normal_signup",
+        "utm_source": user.utm_source,
+        "utm_campaign": user.utm_campaign,
         "total_referrals": user.referral_count or 0,
         "referred_users": referral_names,
         "referred_by": referred_by,
         "days_remaining": days_remaining,
+        # What the days are for ("Paid plan", "Partner", "Free trial",
+        # "Premium forever") and the day it ends (None when it never ends).
+        "access_type": access["access_type"],
+        "access_ends_at": access["access_ends_at"],
     }
 
 

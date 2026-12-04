@@ -63,18 +63,18 @@ def test_pro_gets_one_checkup_a_week_on_every_billing_period(db, period):
         reserve_checkup(db, user)
     assert refused.value.status_code == 429
     assert refused.value.detail["code"] == "checkup_limit_reached"
-    assert "Pro includes 1 checkup a week" in refused.value.detail["message"]
+    assert "Pro includes 1 check-up a week" in refused.value.detail["message"]
 
 
 @pytest.mark.parametrize("period", ["monthly", "quarterly", "yearly"])
-def test_premium_gets_two_checkups_a_week_on_every_billing_period(db, period):
+def test_premium_gets_ten_checkups_a_month_on_every_billing_period(db, period):
     user = make_subscriber(db, "premium", period)
-    reserve_checkup(db, user)
-    reserve_checkup(db, user)
+    for _ in range(10):
+        reserve_checkup(db, user)
     with pytest.raises(HTTPException) as refused:
         reserve_checkup(db, user)
     assert refused.value.status_code == 429
-    assert "Premium includes 2 checkups a week" in refused.value.detail["message"]
+    assert "Premium includes 10 check-ups a month" in refused.value.detail["message"]
 
 
 def used_checkup_at(db, user, when):
@@ -105,14 +105,17 @@ def test_checkups_reset_at_monday_midnight_utc(db):
     assert checkup_allowance(db, user, now=NEXT_MONDAY)["remaining"] == 1   # reset
 
 
-def test_premium_two_checkups_reset_together_on_monday(db):
+def test_premium_has_ten_checkups_a_month_reset_on_the_first(db):
     user = make_subscriber(db, "premium")
-    used_checkup_at(db, user, datetime(2026, 11, 9, 8, 0, tzinfo=UTC))
-    used_checkup_at(db, user, datetime(2026, 11, 10, 8, 0, tzinfo=UTC))
-    allowance = checkup_allowance(db, user, now=WEDNESDAY)
-    assert (allowance["used"], allowance["remaining"]) == (2, 0)
-    assert datetime.fromisoformat(allowance["next_available_at"]) == NEXT_MONDAY
-    assert checkup_allowance(db, user, now=NEXT_MONDAY)["remaining"] == 2
+    # 1. Ten checkups spread over November (not limited per week).
+    for day in range(1, 11):
+        used_checkup_at(db, user, datetime(2026, 11, day, 8, 0, tzinfo=UTC))
+    allowance = checkup_allowance(db, user, now=datetime(2026, 11, 20, tzinfo=UTC))
+    assert (allowance["limit"], allowance["period"]) == (10, "month")
+    assert (allowance["used"], allowance["remaining"]) == (10, 0)
+    # 2. They all come back on 1 December, 00:00 UTC.
+    assert datetime.fromisoformat(allowance["next_available_at"]) == datetime(2026, 12, 1, tzinfo=UTC)
+    assert checkup_allowance(db, user, now=datetime(2026, 12, 1, tzinfo=UTC))["remaining"] == 10
 
 
 def test_released_checkup_is_given_back(db):
@@ -213,3 +216,48 @@ def test_non_streaming_endpoint_is_limited_too(db):
     with pytest.raises(HTTPException) as refused:
         call("Third try")
     assert refused.value.status_code == 429                 # not turned into a 500
+
+
+class GatedAnalyzer:
+    """An analysis that waits until the test lets it finish."""
+
+    def __init__(self):
+        self.gate = asyncio.Event()
+        self.runs = 0
+
+    async def analyze(self, **kwargs):
+        self.runs += 1
+        await self.gate.wait()
+        return {"data": {"analysis_id": 4343, "recommended_tool_stacks": []}}
+
+
+def test_a_repeat_request_waits_for_the_running_checkup(db):
+    """Mobile data: the page's stream went quiet and it asks again with the
+    same text. The second request waits for the first run instead of
+    starting a second analysis or using a second check-up."""
+    user = make_subscriber(db, "pro")
+    analyzer = GatedAnalyzer()
+
+    async def go():
+        with patch("decision_engine.agentic_analyzer.create_analyzer", return_value=analyzer), \
+             patch("decision_engine.founder_context.build_founder_context", return_value=""):
+            # 1. The first request starts the run (its first chunk is the filler).
+            first = await analyze_business_goal_stream(json_request("Grow my salon"), BackgroundTasks(), user, db)
+            first_iter = first.body_iterator
+            assert (await first_iter.__anext__()).startswith(":")
+            # 2. The repeat request joins it.
+            second = await analyze_business_goal_stream(json_request("Grow my salon"), BackgroundTasks(), user, db)
+            # 3. The run finishes; both pages get the result.
+            async def read(it):
+                return [chunk async for chunk in it]
+            reader_one = asyncio.create_task(read(first_iter))
+            reader_two = asyncio.create_task(read(second.body_iterator))
+            await asyncio.sleep(0.05)
+            analyzer.gate.set()
+            return await reader_one, await reader_two
+    one, two = asyncio.run(go())
+    assert any(c.startswith("event: result") for c in one)
+    assert any(c.startswith("event: result") and "4343" in c for c in two)
+    # 4. One analysis, one check-up used.
+    assert analyzer.runs == 1
+    assert db.query(CheckupUsage).filter_by(user_id=user.id).count() == 1

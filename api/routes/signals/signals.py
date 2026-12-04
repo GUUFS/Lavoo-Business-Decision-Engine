@@ -12,6 +12,9 @@ Chop rewards:
   - Comment on Signal →  +5 chops (reversed on comment deletion)
 """
 
+import base64
+import binascii
+import os
 import re
 import unicodedata
 import logging
@@ -20,6 +23,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy import desc, func, or_, cast, String
 
 from database.pg_connections import get_db
@@ -102,6 +106,18 @@ def _generate_slug(title: str) -> str:
     value = re.sub(r"[^\w\s-]", "", value).strip().lower()
     value = re.sub(r"[-\s]+", "-", value).strip("-")
     return value or "post"
+
+
+def _slug_follows_title(slug: str | None, title: str | None) -> bool:
+    """True when the slug was made from the title (not typed by the author),
+    so it should change when the title changes (SEO tickets 2, ticket 4).
+
+    Made from the title means: the title's slug, that slug with a "-2" style
+    number added to keep it unique, or the placeholder of an untitled draft."""
+    if not slug:
+        return True
+    base = _generate_slug(title or "")
+    return slug == base or re.fullmatch(re.escape(base) + r"-\d+", slug) is not None or slug.startswith("untitled")
 
 
 def _unique_slug(base_slug: str, db: Session, exclude_id: int = None) -> str:
@@ -243,10 +259,30 @@ def _apply_capped_flag_change(
     )
 
 
-def _format_signal(signal: Signal, current_user_id: int = None, db: Session = None) -> dict:
+# Where the public site fetches cover pictures from (GET /api/signals/{id}/cover).
+PUBLIC_API_URL = os.getenv(
+    "PUBLIC_API_URL", "https://lavoo-business-decision-engine-production.up.railway.app"
+).rstrip("/")
+
+
+def _cover_link(signal: Signal) -> Optional[str]:
+    """The address of a post's uploaded cover picture, or None when it has
+    none. The edit time is added so a changed picture is fetched again."""
+    if not signal.cover_image_data:
+        return None
+    version = int(signal.updated_at.timestamp()) if signal.updated_at else 0
+    return f"{PUBLIC_API_URL}/api/signals/{signal.id}/cover?v={version}"
+
+
+def _format_signal(signal: Signal, current_user_id: int = None, db: Session = None, public: bool = False) -> dict:
     """
     Serialise a Signal ORM object to the standard API response shape.
     Resolves has_liked when a current_user_id is supplied.
+
+    public=True (the public list and post): an uploaded cover picture is
+    sent as a link (cover_image_url), not as the picture itself. Sending the
+    pictures made The Signal's page about 5 MB, very slow on mobile data.
+    The editor screens keep public=False and get the picture data.
     """
     has_liked = False
     if current_user_id and db:
@@ -264,8 +300,8 @@ def _format_signal(signal: Signal, current_user_id: int = None, db: Session = No
         "canonical_url":   canonical_url,
         "excerpt":         signal.excerpt,
         "content":         signal.content,
-        "cover_image_url": signal.cover_image_url,
-        "cover_image_data": signal.cover_image_data,
+        "cover_image_url": (_cover_link(signal) or signal.cover_image_url) if public else signal.cover_image_url,
+        "cover_image_data": None if public else signal.cover_image_data,
         "category":        signal.category,
         "tags":            signal.tags,
         "status":          signal.status,
@@ -282,7 +318,10 @@ def _format_signal(signal: Signal, current_user_id: int = None, db: Session = No
         "author": {
             "id":         signal.author.id,
             "name":       signal.author.name,
-            "avatar_url": signal.author.avatar_url,
+            # Public answers leave out a picture stored inside the account
+            # (a ~490 KB "data:" text repeated on every post made the list
+            # 7.5 MB); the page shows the author's initial instead.
+            "avatar_url": None if public and (signal.author.avatar_url or "").startswith("data:") else signal.author.avatar_url,
             "role":       signal.author.role,
         },
     }
@@ -320,6 +359,14 @@ def _format_comment(comment: SignalComment, include_replies: bool = True) -> dic
             "role":       comment.user.role,
         },
     }
+
+
+def _keep_edit_date(signal) -> None:
+    """Keep a post's updated_at as it is when only a counter changes (a view,
+    like or comment). updated_at is "last edited": the sitemap tells Google
+    a post changed when it moves, so reading or liking a post mustn't move it.
+    Marking it as set (to its current value) stops onupdate=now() replacing it."""
+    flag_modified(signal, "updated_at")
 
 
 # ---------------------------------------------------------------------------
@@ -390,7 +437,7 @@ async def list_signals(
     )
 
     return {
-        "signals":     [_format_signal(s) for s in signals],
+        "signals":     [_format_signal(s, public=True) for s in signals],
         "total":       total,
         "page":        page,
         "limit":       limit,
@@ -466,6 +513,7 @@ async def get_signal(
 
     # Increment view count without a full model refresh
     signal.view_count = (signal.view_count or 0) + 1
+    _keep_edit_date(signal)  # a counter changed, not the post
     db.commit()
     db.refresh(signal)
 
@@ -473,7 +521,42 @@ async def get_signal(
         signal,
         current_user_id=current_user.id if current_user else None,
         db=db,
+        public=True,
     )
+
+
+@router.get("/{signal_id}/slug")
+async def get_signal_slug(signal_id: int, db: Session = Depends(get_db)):
+    """A published post's current slug, and nothing else. The main app's
+    middleware asks this to send old addresses to the current one with a 301
+    and missing posts to a 404 (lavoo_main_app/lib/public-routes.ts). Fast,
+    and it does not count as a view."""
+    row = db.query(Signal.id, Signal.slug).filter(Signal.id == signal_id, Signal.status == "published").first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Signal not found.")
+    return {"id": row.id, "slug": row.slug}
+
+
+@router.get("/{signal_id}/cover")
+async def get_signal_cover(signal_id: int, db: Session = Depends(get_db)):
+    """A published post's uploaded cover picture, as a picture file the
+    browser can cache (the link carries the edit time, so a cache of a day
+    is safe)."""
+    # 1. Only published posts with an uploaded picture.
+    signal = db.query(Signal).filter(Signal.id == signal_id, Signal.status == "published").first()
+    if not signal or not signal.cover_image_data:
+        raise HTTPException(status_code=404, detail="No cover picture.")
+    # 2. "data:image/webp;base64,...." -> the type and the bytes.
+    match = re.match(r"data:(image/[a-zA-Z0-9.+-]+);base64,(.*)", signal.cover_image_data, re.S)
+    if not match:
+        raise HTTPException(status_code=404, detail="No cover picture.")
+    try:
+        picture = base64.b64decode(match.group(2))
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=404, detail="No cover picture.")
+    # 3. Sent as a file, cached by browsers and proxies for a day.
+    return Response(content=picture, media_type=match.group(1),
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 # ---------------------------------------------------------------------------
@@ -551,7 +634,9 @@ async def update_signal(
 
     - Restricted to the post's author or an admin.
     - Only supplied (non-None) fields are applied — others are left unchanged.
-    - Slug is updated if custom slug is provided, or regenerated if title changes.
+    - Slug is updated if custom slug is provided, or regenerated from the
+      title when the title changes or the post is published (unless the
+      author typed their own slug).
     - published_at is set when status changes to "published" for the first time.
     """
     _require_moderator(current_user)
@@ -578,8 +663,11 @@ async def update_signal(
     if payload.slug is not None and payload.slug.strip():
         base_slug   = _generate_slug(payload.slug)
         signal.slug = _unique_slug(base_slug, db, exclude_id=signal_id)
-    elif payload.title is not None and (not signal.slug or signal.slug == _generate_slug(signal.title)):
-        base_slug   = _generate_slug(payload.title)
+    elif (payload.title is not None or payload.status == "published") and _slug_follows_title(signal.slug, signal.title):
+        # The slug follows the title (it was never typed by the author): it
+        # changes with the title, and is made again from the final title when
+        # the post is published, so a draft's "untitled-draft-8" never goes live.
+        base_slug   = _generate_slug(payload.title if payload.title is not None else signal.title)
         signal.slug = _unique_slug(base_slug, db, exclude_id=signal_id)
 
     if payload.title is not None:
@@ -697,6 +785,7 @@ async def toggle_like(
         db.delete(existing_like)
 
         signal.like_count              = max(0, (signal.like_count or 0) - 1)
+        _keep_edit_date(signal)  # a counter changed, not the post
         current_user.total_chops       = max(0, (current_user.total_chops or 0) - chops_to_deduct)
         current_user.signal_like_chops = max(0, (current_user.signal_like_chops or 0) - chops_to_deduct)
 
@@ -724,6 +813,7 @@ async def toggle_like(
         db.add(new_like)
 
         signal.like_count              = (signal.like_count or 0) + 1
+        _keep_edit_date(signal)  # a counter changed, not the post
         current_user.total_chops       = (current_user.total_chops or 0) + LIKE_CHOPS
         current_user.signal_like_chops = (current_user.signal_like_chops or 0) + LIKE_CHOPS
 
@@ -847,6 +937,7 @@ async def create_comment(
 
     # Award chops and update counters
     signal.comment_count               = (signal.comment_count or 0) + 1
+    _keep_edit_date(signal)  # a counter changed, not the post
     current_user.total_chops           = (current_user.total_chops or 0) + COMMENT_CHOPS
     current_user.signal_comment_chops  = (current_user.signal_comment_chops or 0) + COMMENT_CHOPS
 
@@ -963,6 +1054,7 @@ async def delete_comment(
     signal = db.query(Signal).filter(Signal.id == signal_id).first()
     if signal:
         signal.comment_count = max(0, (signal.comment_count or 0) - 1)
+        _keep_edit_date(signal)  # a counter changed, not the post
 
     db.commit()
 

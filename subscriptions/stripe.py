@@ -807,17 +807,14 @@ async def save_card_for_beta(
         # inline (the path that banks accept). For off_session cron billing the
         # PM is already attached from a previous successful confirmation.
 
-        # ── Save card metadata ────────────────────────────────────────────────
+        # ── Save the card only if they ticked "Save my card" (card_consent.py) ──
         _stripe_key = os.getenv("STRIPE_SECRET_KEY")
         payment_method = stripe.PaymentMethod.retrieve(
             request.payment_method_id, api_key=_stripe_key
         )
-        user.stripe_payment_method_id = request.payment_method_id
-        user.card_last4 = payment_method.card.last4
-        user.card_brand = payment_method.card.brand
-        user.card_exp_month = payment_method.card.exp_month
-        user.card_exp_year = payment_method.card.exp_year
-        user.card_saved_at = datetime.now(timezone.utc)
+        from subscriptions.card_consent import remember_card_choice
+        remember_card_choice(user, request.save_card, stripe_payment_method=payment_method,
+                             stripe_payment_method_id=request.payment_method_id)
 
         # ── Strict plan / currency / amount validation ────────────────────────
         _valid_plans = {"monthly", "quarterly", "yearly"}
@@ -1594,8 +1591,9 @@ async def stripe_webhook(
                 ).first()
 
                 if sub_record:
+                    # Only the plan ends. sub_record.status is the PAYMENT's
+                    # status: it stays 'completed' so the money still counts in revenue.
                     sub_record.subscription_status = "cancelled"
-                    sub_record.status = "cancelled"
                 NotificationService.create_notification(
                     db=db, user_id=user.id, type="subscription_cancelled",
                     title="Subscription Cancelled",
@@ -1872,12 +1870,10 @@ async def create_subscription_with_saved_card(
             try:
                 _sk = os.getenv("STRIPE_SECRET_KEY")
                 pm = stripe.PaymentMethod.retrieve(request.payment_method_id, api_key=_sk)
-                user.stripe_payment_method_id = request.payment_method_id
-                user.card_last4 = pm.card.last4
-                user.card_brand = pm.card.brand
-                user.card_exp_month = pm.card.exp_month
-                user.card_exp_year = pm.card.exp_year
-                user.card_saved_at = datetime.now(timezone.utc)
+                # Kept only if they ticked "Save my card" (subscriptions/card_consent.py).
+                from subscriptions.card_consent import remember_card_choice
+                remember_card_choice(user, request.save_card, stripe_payment_method=pm,
+                                     stripe_payment_method_id=request.payment_method_id)
             except Exception as card_err:
                 logger.warning(f"⚠️ Could not save card details: {str(card_err)}")
             db.commit()
@@ -1930,12 +1926,10 @@ async def create_subscription_with_saved_card(
             try:
                 _sk = os.getenv("STRIPE_SECRET_KEY")
                 pm = stripe.PaymentMethod.retrieve(request.payment_method_id, api_key=_sk)
-                user.stripe_payment_method_id = request.payment_method_id
-                user.card_last4 = pm.card.last4
-                user.card_brand = pm.card.brand
-                user.card_exp_month = pm.card.exp_month
-                user.card_exp_year = pm.card.exp_year
-                user.card_saved_at = datetime.now(timezone.utc)
+                # Kept only if they ticked "Save my card" (subscriptions/card_consent.py).
+                from subscriptions.card_consent import remember_card_choice
+                remember_card_choice(user, request.save_card, stripe_payment_method=pm,
+                                     stripe_payment_method_id=request.payment_method_id)
             except Exception as card_err:
                 logger.warning(f"⚠️ Could not save card details: {str(card_err)}")
             db.commit()
@@ -2047,6 +2041,8 @@ async def confirm_subscription(
         # SetupIntent has no payment of its own to read a real amount from.
         real_amount = verification.get("amount") or 0
         amount = real_amount if real_amount > 0 else price_map.get(plan_type, 29.95)
+        # The currency of that charge (verify_payment reads it off the PaymentIntent).
+        charged_currency = (verification.get("currency") or "USD").upper()
         start_date, end_date = get_subscription_dates_from_stripe(subscription_details, plan_type)
 
         # The Stripe webhook usually saves this payment first (it arrives the
@@ -2075,7 +2071,8 @@ async def confirm_subscription(
             subscription = Subscriptions(
                 user_id=user_id, subscription_plan=plan_type,
                 transaction_id=request.subscription_id, tx_ref=tx_ref,
-                amount=Decimal(str(amount)), currency="USD",
+                # The currency Stripe actually charged (USD, GBP, NGN), not always USD.
+                amount=Decimal(str(amount)), currency=charged_currency,
                 status="completed", subscription_status="active",
                 payment_provider="stripe", start_date=start_date, end_date=end_date
             )
@@ -2098,12 +2095,12 @@ async def confirm_subscription(
             pm_id = verification.get("payment_method")
             if pm_id:
                 pm = stripe.PaymentMethod.retrieve(pm_id, api_key=os.getenv("STRIPE_SECRET_KEY"))
-                user.stripe_payment_method_id = pm_id
-                user.card_last4 = pm.card.last4
-                user.card_brand = pm.card.brand
-                user.card_exp_month = pm.card.exp_month
-                user.card_exp_year = pm.card.exp_year
-                user.card_saved_at = datetime.now(timezone.utc)
+                # Their choice was made at checkout: a subscription set to
+                # renew means they ticked "Save my card" (it is created with
+                # cancel_at_period_end = not save_card). card_consent.py.
+                from subscriptions.card_consent import remember_card_choice
+                saved = not subscription_details.get("cancel_at_period_end", True)
+                remember_card_choice(user, saved, stripe_payment_method=pm, stripe_payment_method_id=pm_id)
         except Exception as card_err:
             logger.warning(f"⚠️ Could not save card details: {str(card_err)}")
 
@@ -2129,7 +2126,9 @@ async def confirm_subscription(
         background_tasks.add_task(
             email_service.send_payment_success_email,
             user.email, user.name, float(amount),
-            plan_type, end_date.strftime("%B %d, %Y")
+            plan_type, end_date.strftime("%B %d, %Y"),
+            # "$", "£" or "NGN ": the currency they really paid in.
+            email_service.currency_prefix(charged_currency),
         )
         NotificationService.create_notification(
             db=db, user_id=user_id, type="subscription_active",
@@ -2187,9 +2186,9 @@ async def cancel_subscription_endpoint(
             Subscriptions.user_id == user_id, Subscriptions.subscription_status == "active"
         ).first()
         if sub_record:
+            # Only the plan's state changes. The payment stays 'completed' so it
+            # still counts in revenue (refunds are marked separately, as 'refunded').
             sub_record.subscription_status = "canceling" if at_period_end else "cancelled"
-            if not at_period_end:
-                sub_record.status = "cancelled"
         if hasattr(user, 'subscription_status'):
             user.subscription_status = "canceling" if at_period_end else "cancelled"
         db.commit()

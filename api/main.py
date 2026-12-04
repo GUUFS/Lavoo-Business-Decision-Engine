@@ -20,6 +20,7 @@ from fastapi import FastAPI, Depends, Request, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 from passlib.context import CryptContext
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
@@ -88,10 +89,15 @@ from subscriptions import paypal, flutterwave, stripe, commissions, stripe_conne
 from emailing import email_service
 
 
-logger.info("✓ Using Neon PostgreSQL database")
+logger.info("✓ Using Railway PostgreSQL database")
 
 
 app = FastAPI(debug=os.getenv("DEBUG", "false").lower() == "true")
+
+# Keep every error logged anywhere in the app, for the admin Engine Health
+# page and its alert emails (api/services/monitoring.py).
+from api.services import monitoring as _monitoring  # noqa: E402
+_monitoring.install()
 
 # Password context for admin creation
 pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
@@ -105,10 +111,38 @@ async def log_requests(request: Request, call_next):
     corresponding response status code. Useful for debugging traffic and
     verifying that the app is receiving requests in cloud environments.
     """
+    from api.services import monitoring
     logger.info(f"INCOMING REQUEST: {request.method} {request.url.path}")
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        # An unhandled error: counted on the Engine Health page, then raised as before.
+        monitoring.record_request(request.method, request.url.path, 500)
+        raise
     logger.info(f"RESPONSE STATUS: {request.method} {request.url.path} -> {response.status_code}")
+    # A 500+ response is counted on the Engine Health page (api/services/monitoring.py).
+    monitoring.record_request(request.method, request.url.path, response.status_code)
     return response
+
+
+@app.middleware("http")
+async def enforce_admin_access(request: Request, call_next):
+    """Admin team roles (api/services/admin_access.py): an admin whose role
+    doesn't allow this part of the admin panel gets a 403 before the route
+    runs. Defined before record_admin_actions, so that one sits outside it
+    and still stamps the refused attempt in Admin Activity."""
+    from api.services import admin_access
+    # 1. Only admin addresses are checked (everything else goes straight through).
+    if admin_access.is_admin_path(request.url.path) and request.method.upper() != "OPTIONS":
+        # 2. Ask, off the event loop (it reads the database).
+        reason = await asyncio.to_thread(
+            admin_access.check_request, request.headers.get("authorization"),
+            request.cookies.get("access_token_cookie"), request.method, request.url.path,
+        )
+        # 3. Not allowed: say why (the admin panel shows this, it doesn't log them out).
+        if reason:
+            return JSONResponse(status_code=403, content={"detail": reason})
+    return await call_next(request)
 
 
 # Admin activity stamps: who changed what from the admin end, and when
@@ -175,7 +209,7 @@ origins = list(dict.fromkeys([o.rstrip("/") for o in _origins_base if o.strip()]
 # the connection mid-response — surfacing client-side as net::ERR_HTTP2_PROTOCOL_ERROR
 # right after a 200, even though both stream endpoints already emit app-level
 # heartbeats specifically to avoid that.
-_GZIP_EXCLUDED_PATHS = {"/api/mvp-features/stream", "/api/business/analyze/stream"}
+_GZIP_EXCLUDED_PATHS = {"/api/mvp-features/stream", "/api/business/analyze/stream", "/api/public/checkup/stream"}
 
 
 class _StreamingSafeGZipMiddleware:
@@ -361,6 +395,10 @@ def _attempt_flutterwave_renewal(user_id: int, plan: str, amount: float, currenc
             if not user or not getattr(user, "flutterwave_card_token", None):
                 logger.info("[flw-renewal] no token for user %s — skipped", user_id)
                 return False
+            # Never without their say-so (subscriptions/card_consent.py).
+            if not getattr(user, "auto_renew", False):
+                logger.info("[flw-renewal] user %s didn't agree to automatic renewal — not charged", user_id)
+                return False
 
             secret_key = os.getenv("NEXT_PUBLIC_FLUTTERWAVE_SECRET_KEY", "")
             if not secret_key:
@@ -374,11 +412,14 @@ def _attempt_flutterwave_renewal(user_id: int, plan: str, amount: float, currenc
             if plan_price is not None:
                 amount = float(plan_price)
             else:
+                # Never charge an old amount (that is how a card got charged a
+                # price that no longer exists). No current price = no charge;
+                # the plan ends and the customer renews by hand.
                 logger.error(
-                    "[flw-renewal] no %s price set for %s/%s/%s; charging last amount %s (user %s)",
-                    price_type, plan_tier, plan, currency, amount, user_id,
+                    "[flw-renewal] no %s price set for %s/%s/%s; NOT charging user %s (last amount was %s)",
+                    price_type, plan_tier, plan, currency, user_id, amount,
                 )
-                price_type = None
+                return False
 
             tx_ref = f"LAVOO-RENEW-{plan.upper()}-{int(datetime.now(timezone.utc).timestamp())}-{secrets.token_hex(3).upper()}"
             parts = (user.name or "Customer Name").split()
@@ -514,6 +555,10 @@ def _attempt_stripe_renewal(user_id: int, plan_type: str, plan_tier: str = "pro"
             user = db.query(User).filter(User.id == user_id).first()
             if not user or not user.stripe_customer_id or not user.stripe_payment_method_id:
                 return False
+            # Never without their say-so (subscriptions/card_consent.py).
+            if not getattr(user, "auto_renew", False):
+                logger.info("[renewal] user %s didn't agree to automatic renewal — not charged", user_id)
+                return False
 
             from subscriptions.stripe import get_stripe_price_id, get_amount_from_stripe_price, _create_active_subscription_record
             # Renew on the same plan (Pro or Premium) AND currency they were on.
@@ -582,6 +627,20 @@ async def run_subscription_expiry_job():
             from database.pg_models import User, Subscriptions
             from datetime import timezone as _tz
             from api.services.notification_service import NotificationService
+            # First: anyone who didn't agree to automatic renewal has their
+            # saved card forgotten and their Stripe subscriptions set not to
+            # renew by themselves (subscriptions/card_consent.py).
+            consent_db = SessionLocal()
+            try:
+                from subscriptions.card_consent import stop_old_price_renewals, sweep_unconsented
+                sweep_unconsented(consent_db)
+                # Stripe renews at the price ON the subscription: stop any on a price no longer sold (e.g. old $1).
+                stop_old_price_renewals(consent_db)
+            except Exception as exc:
+                logger.error("[subscription-expiry-job] card consent sweep error: %s", exc, exc_info=True)
+                consent_db.rollback()
+            finally:
+                consent_db.close()
             db = SessionLocal()
             try:
                 now = datetime.now(_tz.utc)
@@ -652,12 +711,17 @@ async def run_subscription_expiry_job():
                     has_stripe = bool(user and user.stripe_customer_id and user.stripe_payment_method_id)
                     has_flw_token = bool(user and getattr(user, "flutterwave_card_token", None))
                     is_bank_transfer = (provider == "flutterwave" and not has_flw_token)
+                    # Only customers who ticked "Save my card and renew
+                    # automatically" are ever charged without them
+                    # (subscriptions/card_consent.py). Everyone else's plan
+                    # simply ends, and they are told how to renew.
+                    agreed_to_renewal = bool(user and getattr(user, "auto_renew", False))
 
-                    # ── Bank transfer: no token stored, cannot auto-renew ─────────────
-                    if is_bank_transfer:
+                    # ── No consent, or bank transfer: never charged, plan ends ────────
+                    if is_bank_transfer or not agreed_to_renewal:
                         logger.info(
-                            "[expiry-job] user %s paid via bank transfer — "
-                            "no auto-renewal possible; notifying", user_id
+                            "[expiry-job] user %s: no automatic renewal (%s); plan ends, notifying",
+                            user_id, "bank transfer" if is_bank_transfer else "card not saved",
                         )
                         if user:
                             NotificationService.create_notification(
@@ -907,6 +971,53 @@ async def run_micromodel_exam_job():
             logger.error("[exam-job] error: %s", exc)
         # 3. Look again in 6 hours.
         await asyncio.sleep(6 * 3600)
+
+
+async def run_guest_checkup_cleanup_job():
+    """
+    Daily: delete ad checkups (decision_engine/guest_checkup.py) that nobody
+    claimed by signing up within 7 days, with their ownerless analyses.
+    """
+    from decision_engine.guest_checkup import delete_unclaimed
+    from database.pg_connections import SessionLocal
+    # 1. Let the server start first.
+    await asyncio.sleep(900)
+    while True:
+        # 2. Delete the old unclaimed ones.
+        try:
+            with SessionLocal() as db:
+                deleted = delete_unclaimed(db)
+                if deleted:
+                    logger.info("[guest-checkup-cleanup] deleted %s unclaimed checkup(s)", deleted)
+        except Exception as exc:
+            logger.error("[guest-checkup-cleanup] error: %s", exc)
+        # 3. Again tomorrow.
+        await asyncio.sleep(24 * 3600)
+
+
+async def run_stuck_checkups_job():
+    """
+    Every 15 minutes: finish checkups left at 'started' for over 30 minutes
+    (a server restart mid-run, or an outcome that couldn't be saved), so the
+    user gets the checkup back and Engine Health counts it correctly.
+    """
+    from database.pg_connections import SessionLocal
+    from decision_engine.checkup_limits import close_stuck_checkups
+    from decision_engine.guest_checkup import close_stuck
+    # 1. Let the server start first.
+    await asyncio.sleep(60)
+    while True:
+        # 2. Account checkups, then ad check-ups.
+        try:
+            with SessionLocal() as db:
+                counts = close_stuck_checkups(db)
+                guests = close_stuck(db)
+                if counts["completed"] or counts["failed"] or guests:
+                    logger.info("[stuck-checkups] closed %s, ad check-ups failed %s", counts, guests)
+        except Exception as exc:
+            logger.error("[stuck-checkups] error: %s", exc)
+        # 3. Again in 15 minutes.
+        await asyncio.sleep(15 * 60)
 
 
 async def run_tool_discovery_job():
@@ -1261,7 +1372,10 @@ def run_heavy_schema_migrations():
                         ADD COLUMN IF NOT EXISTS founding_number INTEGER,
                         ADD COLUMN IF NOT EXISTS founding_member_at TIMESTAMPTZ,
                         ADD COLUMN IF NOT EXISTS preferred_currency VARCHAR(3),
-                        ADD COLUMN IF NOT EXISTS preferred_plan_tier VARCHAR(20)
+                        ADD COLUMN IF NOT EXISTS preferred_plan_tier VARCHAR(20),
+                        ADD COLUMN IF NOT EXISTS acquisition_source VARCHAR(32) NOT NULL DEFAULT 'normal_signup',
+                        ADD COLUMN IF NOT EXISTS utm_source VARCHAR(100),
+                        ADD COLUMN IF NOT EXISTS utm_campaign VARCHAR(150)
                 """))
                 db.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_founding_number ON users (founding_number)"))
                 db.execute(text("""
@@ -1275,6 +1389,16 @@ def run_heavy_schema_migrations():
                         ADD COLUMN IF NOT EXISTS founding_member_limit INTEGER DEFAULT 500,
                         ADD COLUMN IF NOT EXISTS founding_monthly_ends_at TIMESTAMPTZ
                 """))
+                db.execute(text("""
+                    UPDATE users u SET acquisition_source = 'referral'
+                    WHERE u.acquisition_source = 'normal_signup'
+                      AND EXISTS (SELECT 1 FROM referrals r WHERE r.referred_user_id = u.id AND COALESCE(r.via_staff_pool, FALSE) = FALSE)
+                """))
+                db.execute(text("""
+                    UPDATE users SET acquisition_source = 'facebook_ad'
+                    WHERE acquisition_source = 'normal_signup'
+                      AND LOWER(COALESCE(utm_source, '')) IN ('facebook', 'fb', 'meta', 'instagram', 'ig')
+                """))
                 db.commit()
             except Exception as e:
                 db.rollback()
@@ -1282,14 +1406,16 @@ def run_heavy_schema_migrations():
 
             try:
                 # Columns the micromodel needs to learn (same as alembic
-                # migration 6c1e2f3a4b5d).
+                # migrations 6c1e2f3a4b5d and c1e3a5b7d9f2).
                 db.execute(text("""
                     ALTER TABLE clarity_corpus
                         ADD COLUMN IF NOT EXISTS reasoning JSON,
                         ADD COLUMN IF NOT EXISTS decision_path VARCHAR(20),
                         ADD COLUMN IF NOT EXISTS answers JSON,
                         ADD COLUMN IF NOT EXISTS teacher_reviewed_at TIMESTAMPTZ,
-                        ADD COLUMN IF NOT EXISTS teacher_agreed BOOLEAN
+                        ADD COLUMN IF NOT EXISTS teacher_agreed BOOLEAN,
+                        ADD COLUMN IF NOT EXISTS answer_trusted BOOLEAN,
+                        ADD COLUMN IF NOT EXISTS answer_flag VARCHAR(60)
                 """))
                 db.commit()
             except Exception as e:
@@ -1797,21 +1923,28 @@ async def startup_event():
     Because the migrations use idempotent "IF NOT EXISTS" statements they are
     safe to execute while the app is already accepting requests.
     """
-    asyncio.create_task(run_scheduled_scans())
-    asyncio.create_task(run_subscription_expiry_job())
-    asyncio.create_task(run_new_alert_notifications_job())
-    asyncio.create_task(run_scheduled_reflections_job())
-    asyncio.create_task(run_scheduled_voo_bot_job())
-    asyncio.create_task(run_clarity_teacher_job())
-    asyncio.create_task(run_tool_discovery_job())
-    asyncio.create_task(run_micromodel_exam_job())
-    asyncio.create_task(run_flutterwave_payout_reconcile_job())
-    asyncio.create_task(run_flutterwave_balance_monitor_job())
-    asyncio.create_task(run_stripe_balance_monitor_job())
-    asyncio.create_task(run_payout_integrity_check_job())
-    asyncio.create_task(run_stripe_commission_settlement_job())
-    asyncio.create_task(run_flutterwave_commission_settlement_job())
-    asyncio.create_task(run_stripe_payout_reconcile_job())
+    # Every background job, started through monitoring.watch_job so the
+    # Engine Health page shows (and the alert job emails) if one stops.
+    from api.services.monitoring import run_health_alert_job, watch_job
+    _monitoring.install()
+    watch_job("Security scans", run_scheduled_scans())
+    watch_job("Subscription expiry", run_subscription_expiry_job())
+    watch_job("New alert notifications", run_new_alert_notifications_job())
+    watch_job("Scheduled reflections", run_scheduled_reflections_job())
+    watch_job("Voo bot posts", run_scheduled_voo_bot_job())
+    watch_job("Micromodel teacher", run_clarity_teacher_job())
+    watch_job("Tool discovery", run_tool_discovery_job())
+    watch_job("Micromodel exam", run_micromodel_exam_job())
+    watch_job("Ad check-up cleanup", run_guest_checkup_cleanup_job())
+    watch_job("Stuck checkups", run_stuck_checkups_job())
+    watch_job("Flutterwave payout reconcile", run_flutterwave_payout_reconcile_job())
+    watch_job("Flutterwave balance monitor", run_flutterwave_balance_monitor_job())
+    watch_job("Stripe balance monitor", run_stripe_balance_monitor_job())
+    watch_job("Payout integrity check", run_payout_integrity_check_job())
+    watch_job("Stripe commission settlement", run_stripe_commission_settlement_job())
+    watch_job("Flutterwave commission settlement", run_flutterwave_commission_settlement_job())
+    watch_job("Stripe payout reconcile", run_stripe_payout_reconcile_job())
+    watch_job("Health alerts", run_health_alert_job())
 
     try:
         # --- MINIMAL WORK REQUIRED FOR "Application startup complete" ---
@@ -1893,6 +2026,25 @@ async def startup_event():
                 _sync_db.execute(text("ALTER TABLE user_mission_steps ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE"))
                 _sync_db.execute(text("UPDATE user_settings SET show_mission_comments_in_community = FALSE WHERE show_mission_comments_in_community IS NULL"))
                 _sync_db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) NOT NULL DEFAULT 'normal_user'"))
+                _sync_db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS acquisition_source VARCHAR(32) NOT NULL DEFAULT 'normal_signup'"))
+                _sync_db.execute(text("ALTER TABLE pending_signups ADD COLUMN IF NOT EXISTS utm_source VARCHAR(100)"))
+                _sync_db.execute(text("ALTER TABLE pending_signups ADD COLUMN IF NOT EXISTS utm_campaign VARCHAR(150)"))
+                _sync_db.execute(text("""
+                    CREATE TABLE IF NOT EXISTS acquisition_events (
+                        id SERIAL PRIMARY KEY,
+                        event_id VARCHAR(100) NOT NULL UNIQUE,
+                        event_name VARCHAR(40) NOT NULL,
+                        visitor_id VARCHAR(64),
+                        user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                        campaign VARCHAR(150),
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                    )
+                """))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_created_at ON acquisition_events (created_at)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_event_name ON acquisition_events (event_name)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_visitor_id ON acquisition_events (visitor_id)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_user_id ON acquisition_events (user_id)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_campaign ON acquisition_events (campaign)"))
                 _sync_db.execute(text("ALTER TABLE ai_tools ADD COLUMN IF NOT EXISTS embedding TEXT"))
                 _sync_db.execute(text("""
                     CREATE TABLE IF NOT EXISTS voo_mission_studies (
@@ -1986,12 +2138,18 @@ app.include_router(staff_referrals.router, prefix="/api")
 app.include_router(admin_contact.router, prefix="/api")
 from api.routes.admin import refunds as admin_refunds_routes, user_emails as admin_user_emails_routes
 app.include_router(admin_refunds_routes.router, prefix="/api")  # /api/control/refunds (admin Refunds page)
+from api.routes.admin import waitlist as admin_waitlist_routes
+app.include_router(admin_waitlist_routes.router, prefix="/api")  # /api/control/waitlist (admin Waitlist page)
 app.include_router(admin_user_emails_routes.router, prefix="/api")  # /api/control/user-emails (admin "Email a user")
 from api.routes.admin import payout_tracker as admin_payout_tracker_routes
 app.include_router(admin_payout_tracker_routes.router, prefix="/api")  # /api/control/payout-tracker (admin Payout Tracker)
 from api.routes.admin import account as admin_account_routes, activity as admin_activity_routes
 app.include_router(admin_account_routes.router, prefix="/api")  # /api/control/account (admin changes own password)
 app.include_router(admin_activity_routes.router, prefix="/api")  # /api/control/activity (who did what, and when)
+from api.routes.admin import team as admin_team_routes
+app.include_router(admin_team_routes.router, prefix="/api")  # /api/control/team (admin team, roles and access)
+from api.routes import public_checkup as public_checkup_routes
+app.include_router(public_checkup_routes.router)  # /api/public/checkup (ad checkup before signup, lavoo.io/checkup)
 app.include_router(signals.router, prefix="/api")
 
 app.include_router(dashboard.router, prefix="/api")

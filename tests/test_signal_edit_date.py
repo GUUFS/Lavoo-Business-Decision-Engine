@@ -1,0 +1,77 @@
+"""
+A Signal post's updated_at means "last edited" (the sitemap sends it to
+Google as the post's lastmod). Reading a post bumps its view counter; that
+must not move updated_at (api/routes/signals/signals.py, _keep_edit_date).
+"""
+import asyncio
+from datetime import UTC, datetime
+
+from fastapi import Response
+
+from api.routes.signals.signals import get_signal
+from database.pg_models import Signal, User
+
+EDITED = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+
+
+def test_reading_a_post_keeps_its_edit_date(db):
+    # 1. A published post last edited on 20 Nov.
+    author = User(name="Editor", email="editor@signal.test", password="x", confirm_password="x")
+    db.add(author)
+    db.flush()
+    post = Signal(author_id=author.id, title="The board that said never", slug="board-said-never-test",
+                  content="Body", status="published", published_at=EDITED, updated_at=EDITED, view_count=0)
+    db.add(post)
+    db.flush()
+    # 2. Someone reads it twice.
+    for _ in range(2):
+        asyncio.run(get_signal(str(post.id), Response(), db, None))
+    db.refresh(post)
+    # 3. Two views counted; the edit date has not moved.
+    assert post.view_count == 2
+    assert post.updated_at == EDITED
+
+
+def test_public_posts_link_to_their_cover_instead_of_sending_it(db):
+    """The Signal's page was about 5 MB because every post carried its cover
+    picture. Public answers now carry a link; the link returns the picture."""
+    import base64
+    from api.routes.signals.signals import get_signal_cover, list_signals
+    # 1. A published post with an uploaded cover picture.
+    author = User(name="Editor", email="cover@signal.test", password="x", confirm_password="x")
+    db.add(author)
+    db.flush()
+    picture = b"\x89PNG fake picture bytes"
+    post = Signal(author_id=author.id, title="Cover test", slug="cover-test", content="Body",
+                  status="published", published_at=EDITED, updated_at=EDITED,
+                  cover_image_data="data:image/png;base64," + base64.b64encode(picture).decode())
+    db.add(post)
+    db.flush()
+    # 2. The public list: no picture data, a link to it instead.
+    listed = asyncio.run(list_signals(Response(), page=1, limit=50, category=None, tag=None, featured=None,
+                                      pinned=None, search=None, db=db))
+    mine = next(s for s in listed["signals"] if s["id"] == post.id)
+    assert mine["cover_image_data"] is None
+    assert mine["cover_image_url"].endswith(f"/api/signals/{post.id}/cover?v={int(EDITED.timestamp())}")
+    # 3. The link gives the picture itself.
+    cover = asyncio.run(get_signal_cover(post.id, db))
+    assert cover.body == picture and cover.media_type == "image/png"
+
+
+def test_the_slug_lookup_is_light_and_does_not_count_a_view(db):
+    """The main app's middleware asks for a post's slug on every old link."""
+    from api.routes.signals.signals import get_signal_slug
+    author = User(name="Editor", email="slug@signal.test", password="x", confirm_password="x",
+                  avatar_url="data:image/png;base64," + "A" * 5000)
+    db.add(author)
+    db.flush()
+    post = Signal(author_id=author.id, title="Slug test", slug="slug-test", content="Body",
+                  status="published", published_at=EDITED, updated_at=EDITED, view_count=0)
+    db.add(post)
+    db.flush()
+    assert asyncio.run(get_signal_slug(post.id, db)) == {"id": post.id, "slug": "slug-test"}
+    db.refresh(post)
+    assert post.view_count == 0
+    # The public post leaves out a picture stored inside the account.
+    public = asyncio.run(get_signal(str(post.id), Response(), db, None))
+    assert public["author"]["avatar_url"] is None
