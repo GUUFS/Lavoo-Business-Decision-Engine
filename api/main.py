@@ -2046,8 +2046,28 @@ async def startup_event():
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_user_id ON acquisition_events (user_id)"))
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_campaign ON acquisition_events (campaign)"))
                 _sync_db.execute(text("ALTER TABLE ai_tools ADD COLUMN IF NOT EXISTS embedding TEXT"))
-                # Build Room posts an admin marked off-topic: never indexed (api/services/buildroom_seo.py).
-                _sync_db.execute(text("ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS off_topic BOOLEAN NOT NULL DEFAULT FALSE"))
+                _sync_db.execute(text("""
+                    CREATE TABLE IF NOT EXISTS voo_mission_studies (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        analysis_id INTEGER NOT NULL REFERENCES business_analyses(id) ON DELETE CASCADE,
+                        step_day INTEGER NOT NULL DEFAULT 1,
+                        evidence_hash VARCHAR(64) NOT NULL,
+                        badge VARCHAR(80) NOT NULL,
+                        insight_type VARCHAR(40) NOT NULL DEFAULT 'tactical',
+                        insight_text TEXT NOT NULL,
+                        study_summary TEXT,
+                        observations JSONB,
+                        next_move TEXT,
+                        dossier_snapshot JSONB,
+                        model_used VARCHAR(100),
+                        source VARCHAR(30) NOT NULL DEFAULT 'ai',
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    )
+                """))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS idx_voo_studies_lookup ON voo_mission_studies(user_id, analysis_id, step_day, updated_at DESC)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS idx_voo_studies_hash ON voo_mission_studies(evidence_hash)"))
                 _sync_db.commit()
                 logger.info("✓ Schema columns ensured (background)")
             except Exception as _e:

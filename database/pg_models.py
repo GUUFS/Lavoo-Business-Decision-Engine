@@ -2416,6 +2416,27 @@ class VooCallLog(Base):
     retry_count = Column(Integer, default=0)
 
 
+class VooMissionStudy(Base):
+    __tablename__ = "voo_mission_studies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    analysis_id = Column(Integer, ForeignKey("business_analyses.id", ondelete="CASCADE"), nullable=False, index=True)
+    step_day = Column(Integer, nullable=False, default=1)
+    evidence_hash = Column(String(64), nullable=False, index=True)
+    badge = Column(String(80), nullable=False)
+    insight_type = Column(String(40), nullable=False, default="tactical")
+    insight_text = Column(Text, nullable=False)
+    study_summary = Column(Text, nullable=True)
+    observations = Column(JSON, nullable=True)
+    next_move = Column(Text, nullable=True)
+    dossier_snapshot = Column(JSON, nullable=True)
+    model_used = Column(String(100), nullable=True)
+    source = Column(String(30), nullable=False, default="ai")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class DiscussionLike(Base):
     __tablename__ = "discussion_likes"
     id = Column(Integer, primary_key=True, index=True)

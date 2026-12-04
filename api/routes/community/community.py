@@ -33,7 +33,13 @@ from api.routes.dependencies import get_current_user_optional
 from api.routes.user.missions import _flatten_roadmap_tasks
 from api.cache import get_cached, set_cached, delete_cached
 from api.services.notification_service import NotificationService
-from api.services.buildroom_seo import indexable_posts, is_indexable
+from decision_engine.voo_llm import (
+    call_voo_llm as _call_voo_llm,
+    clean_dashes as _clean_dashes,
+    extract_responses_text as _extract_responses_text,
+    parse_json_object as _parse_json_response,
+    strip_web_citations as _strip_web_citations,
+)
 
 from passlib.context import CryptContext
 
@@ -365,29 +371,6 @@ def _shares_topic(a: str, b: str) -> bool:
     return len(words(a) & words(b)) >= 2
 
 
-def _clean_dashes(text: str) -> str:
-    """
-    Replaces em dashes and en dashes with a comma and a space, then tidies double spaces.
-    Leaves normal hyphens alone so words like 'Check-up' survive.
-    """
-    if not text:
-        return ""
-    text = text.replace("—", ", ").replace("–", ", ")
-    text = re.sub(r"[ ]{2,}", " ", text)
-    text = re.sub(r",\s*,", ", ", text)
-    return text.strip()
-
-
-def _strip_web_citations(text: str) -> str:
-    """Removes inline markdown web citations like [[1]](https://...) emitted by web search."""
-    if not text:
-        return ""
-    cleaned = re.sub(r"[ \t]*\[\[\d+\]\]\(https?://[^)]+\)", "", text)
-    cleaned = re.sub(r"[ \t]*\[\[\d+\]\]", "", cleaned)
-    cleaned = re.sub(r"[ ]{2,}", " ", cleaned)
-    return cleaned.strip()
-
-
 def _clean_text_extras(text: str, replier_handle: Optional[str] = None) -> str:
     """
     Cleans text, removes web citations and em/en dashes, trims quotes and backticks,
@@ -403,25 +386,6 @@ def _clean_text_extras(text: str, replier_handle: Optional[str] = None) -> str:
     generic_greeting = r"^(?:hey|hello|hi)\s+(?:there|founder|builder)[.,!:]*\s*"
     text = re.sub(generic_greeting, "", text, flags=re.IGNORECASE).strip()
     return text
-
-
-def _parse_json_response(raw_text: str) -> Optional[dict]:
-    if not raw_text:
-        return None
-    cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    try:
-        return json.loads(cleaned)
-    except Exception:
-        match = re.search(r"(\{.*\})", cleaned, re.DOTALL)
-        if match:
-            try:
-                return json.loads(match.group(1))
-            except Exception:
-                pass
-    return None
 
 
 def _extract_opening(angle: str) -> str:
@@ -673,122 +637,6 @@ def _validate_followup_data(
     cleaned_data = dict(data)
     cleaned_data["reply"] = reply
     return True, None, cleaned_data
-
-
-def _extract_responses_text(response: Any) -> str:
-    """Extracts trimmed assistant text from an xAI/OpenAI Responses API result."""
-    if not response:
-        return ""
-    output_text = getattr(response, "output_text", None)
-    if isinstance(output_text, str) and output_text.strip():
-        return output_text.strip()
-    parts: List[str] = []
-    for item in getattr(response, "output", None) or []:
-        item_type = item.get("type") if isinstance(item, dict) else getattr(item, "type", None)
-        if item_type != "message":
-            continue
-        contents = item.get("content") if isinstance(item, dict) else getattr(item, "content", None)
-        for block in contents or []:
-            text = block.get("text") if isinstance(block, dict) else getattr(block, "text", None)
-            if isinstance(text, str) and text.strip():
-                parts.append(text.strip())
-    return "\n".join(parts).strip()
-
-
-def _call_voo_llm(
-    system_prompt: str,
-    user_prompt: str,
-    mode: str = "angle",
-    temperature: float = 0.6,
-    max_tokens: int = 1000
-) -> Tuple[Optional[str], Optional[str]]:
-    """
-    Calls xAI Grok (Responses API with live web_search and JSON mode) as primary
-    or NVIDIA NIM fallback. Uses VOO_PRIMARY_PROVIDER (default 'grok') rather
-    than legacy VOO_LLM_PROVIDER so customer support's provider setting cannot
-    silently divert Build Room Voo calls away from Grok.
-    """
-    nvidia_key = os.getenv("NVIDIA_API_KEY")
-    xai_key = os.getenv("XAI_API_KEY")
-    # Decoupled from legacy VOO_LLM_PROVIDER (still read by ai_support.py).
-    primary_provider = os.getenv("VOO_PRIMARY_PROVIDER", "grok").strip().lower()
-
-    from openai import OpenAI
-
-    def _call_grok() -> Tuple[Optional[str], Optional[str]]:
-        if not xai_key:
-            return None, None
-        model_name = os.getenv("VOO_GROK_MODEL", "grok-4.3").strip() or "grok-4.3"
-        use_web_search = os.getenv("VOO_GROK_WEB_SEARCH", "true").strip().lower() not in (
-            "0", "false", "no", "off"
-        )
-        client = OpenAI(
-            api_key=xai_key,
-            base_url="https://api.x.ai/v1",
-            timeout=45.0,
-            max_retries=2,
-        )
-        request_kwargs: Dict[str, Any] = {
-            "model": model_name,
-            "instructions": system_prompt,
-            "input": user_prompt,
-            "temperature": temperature,
-            # Reasoning models spend part of the budget before emitting JSON.
-            "max_output_tokens": max(max_tokens * 3, 2500),
-            # Enforces valid JSON even when web_search injects retrieved passages.
-            "text": {"format": {"type": "json_object"}},
-            "store": False,
-        }
-        if use_web_search:
-            request_kwargs["tools"] = [{"type": "web_search"}]
-
-        response = client.responses.create(**request_kwargs)
-        content = _extract_responses_text(response)
-        if content:
-            resolved_model = getattr(response, "model", None) or model_name
-            return content, resolved_model
-        return None, None
-
-    def _call_nvidia() -> Tuple[Optional[str], Optional[str]]:
-        if not nvidia_key:
-            return None, None
-        model_name = (
-            os.getenv("VOO_NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b").strip()
-            or "nvidia/nemotron-3-ultra-550b-a55b"
-        )
-        client = OpenAI(
-            api_key=nvidia_key,
-            base_url="https://integrate.api.nvidia.com/v1",
-            timeout=45.0,
-            max_retries=2,
-        )
-        completion = client.chat.completions.create(
-            model=model_name,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            temperature=temperature,
-            max_tokens=max(max_tokens * 2, 1500),
-        )
-        if completion and completion.choices:
-            content = (completion.choices[0].message.content or "").strip()
-            if content:
-                return content, model_name
-        return None, None
-
-    order = [_call_nvidia, _call_grok] if primary_provider == "nvidia" else [_call_grok, _call_nvidia]
-
-    for call_fn in order:
-        try:
-            content, model_name = call_fn()
-            if content:
-                return content, model_name
-        except Exception as e:
-            provider_name = "NVIDIA" if call_fn == _call_nvidia else "Grok"
-            logger.warning(f"[voo-bot] {provider_name} {mode} call failed: {e}")
-
-    return None, None
 
 
 def _log_voo_call(
