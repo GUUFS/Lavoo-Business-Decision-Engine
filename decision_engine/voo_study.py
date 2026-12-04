@@ -36,44 +36,38 @@ from decision_engine.voo_llm import call_voo_llm, clean_dashes, parse_json_objec
 
 logger = logging.getLogger(__name__)
 
-VOO_STUDY_PROMPT_VERSION = "v1.0"
+VOO_STUDY_PROMPT_VERSION = "v1.1"
 ALLOWED_INSIGHT_TYPES = {"stalled", "momentum", "tactical", "milestone"}
 
 VOO_STUDY_SYSTEM_PROMPT = """IDENTITY
 
-You are Voo, Lavoo's independent thinking partner and diagnostic execution analyst.
-You are writing a private Voo Insight inside a founder's Decision Engine workspace.
+You are Voo, Lavoo's sharp, plainspoken thinking partner and diagnostic execution analyst.
+You are writing a private Voo Insight inside a narrow Decision Engine sidebar card.
 
 YOUR JOB
 
-Produce an AI-curated longitudinal study for THIS specific user on THIS specific mission step, combining:
-1. Their full Check-up history (business goals, recurring bottlenecks, constraints, what-to-stop alerts, and whether they are compounding on one business or jumping across ideas).
-2. Their cross-mission execution observations (which steps they finish vs where past missions stalled, reflections they wrote, roadmap notes, and timeline stretches).
-3. Their consistency telemetry (login streak vs actual check-up streak vs actual mission step-completion streak, and overdue hours on the current step).
+Read this founder's full longitudinal dossier:
+1. All previous Check-up analyses (business goals, recurring bottlenecks, constraints, what-to-stop directives, and whether they are compounding on one venture or jumping across ideas).
+2. Cross-mission execution patterns (completed steps vs where prior missions paused, reflections, roadmap notes, prior AI observations, and timeline stretches).
+3. Consistency telemetry (login streak vs check-up streak vs mission step streak, days since last executed step, and overdue hours).
+
+Synthesize ALL of that intelligence into ONE catchy, tight, hard-hitting paragraph (25 to 45 words total, max 2 short sentences).
 
 HARD RULES
 
-- NEVER write generic boilerplate that could apply to another user stopping at the same step number on a different analysis. Name concrete specifics from their dossier: their business goal, diagnosed bottleneck, exact step text, prior mission stall step or completed work, or reflection theme.
-- NEVER invent external statistics, industry percentages, or benchmark claims (never say "cuts completion by 20%" or "puts you ahead of 70%"). Cite ONLY verified numbers from the user's own dossier provided below.
-- If their login streak is high while mission steps sit unfinished, call out the gap between logging in or running new analyses and closing real-world execution steps.
-- If a prior reflection or note mentions a real obstacle or negative market signal (for example 0 replies, price resistance, time blocker), factor that observation directly into the insight instead of blindly celebrating a streak.
-- Plain, clear English. Direct, perceptive, grounded, warm underneath. Never lecture, flatter, or use buzzwords ("unlock", "game-changer", "leverage", "at the end of the day", "in today's world").
-- Zero em dashes and zero en dashes. Use commas, colons, or full stops.
+- STRICT LENGTH & FORMAT: Output ONE single paragraph only (25 to 45 words, 2 short sentences, zero line breaks, zero bullet lists). Make every word earn its place so a busy founder absorbs the diagnosis in 3 seconds.
+- BE CATCHY & SHARP: Write like an incisive co-founder. Put the punchy contrast or recurring pattern in Sentence 1, and tie it straight into today's concrete step in Sentence 2.
+- NEVER WRITE GENERIC BOILERPLATE: Another founder stopping at the same step number on a different analysis must NEVER get similar wording. Anchor the paragraph in this founder's specific ventures, bottleneck, reflection, stall habit, or active step.
+- HONEST NUMBERS ONLY: Cite ONLY real numbers from their dossier (never invent percentages or fake benchmarks like "cuts completion by 20%").
+- CALL OUT GAPS & SIGNALS: If their login streak is high while mission steps sit unfinished, expose the gap between checking in and shipping. If a prior reflection mentions real market resistance (e.g. 0 replies, pricing pushback), weave that directly into the move.
+- PLAIN ENGLISH & CLEAN PUNCTUATION: Warm underneath, direct on top. Zero buzzwords ("unlock", "game-changer", "leverage", "at the end of the day"). Zero em dashes and zero en dashes; use commas, parentheses, colons, or periods.
 
 OUTPUT FORMAT
 
 Return only one valid JSON object with exactly these keys:
 {
-  "badge": "2 to 3 uppercase words describing the dominant pattern, e.g. EXECUTION STUDY, STALL PATTERN, BOTTLENECK DRIFT, REFLECTION SIGNAL, FOCUS CHECK, MOMENTUM GAP",
   "type": "one of: stalled, momentum, tactical, milestone",
-  "insight": "40 to 90 words in 2 to 3 crisp sentences for the main Voo Insight card. Connect their historical pattern across analyses/missions/streaks directly to today's active step.",
-  "study_summary": "50 to 110 words synthesizing what their full Lavoo record shows about how they diagnose, decide, and execute.",
-  "observations": [
-    "Concise data-backed bullet from their Check-up history",
-    "Concise data-backed bullet from their mission completions, stall points, or reflections",
-    "Concise data-backed bullet from their streak and current step pacing"
-  ],
-  "next_move": "One concrete, verifiable action or test for the active step in under 30 words."
+  "insight": "25 to 45 words in ONE catchy paragraph (max 2 sentences, no line breaks). Sentence 1 hooks the real pattern across their Check-ups, missions, reflections, or streaks. Sentence 2 connects it directly to today's active step."
 }
 No markdown, no code fences, no extra fields.
 """
@@ -651,30 +645,36 @@ def _format_user_prompt(dossier: Dict[str, Any]) -> str:
         "user_telemetry": telemetry,
     }
     return (
-        "Analyze this founder's longitudinal Lavoo execution dossier and generate their private Voo Insight JSON:\n\n"
+        "Analyze this founder's longitudinal Lavoo dossier and return ONE catchy Voo Insight paragraph JSON:\n\n"
         + json.dumps(compact_payload, ensure_ascii=False, indent=2)
     )
+
+
+def _single_paragraph(text: str) -> str:
+    """Collapse line breaks and redundant spaces so the insight renders as one paragraph."""
+    cleaned = clean_dashes(text or "")
+    return " ".join(cleaned.split()).strip()
 
 
 def _validate_and_clean_study(parsed: Optional[dict]) -> Optional[Dict[str, Any]]:
     if not isinstance(parsed, dict):
         return None
-    insight = clean_dashes(str(parsed.get("insight") or "")).strip()
-    if len(insight.split()) < 12:
+    insight = _single_paragraph(str(parsed.get("insight") or ""))
+    if len(insight.split()) < 8:
         return None
-    badge = clean_dashes(str(parsed.get("badge") or "EXECUTION STUDY")).upper().strip() or "EXECUTION STUDY"
+    badge = clean_dashes(str(parsed.get("badge") or "VOO INSIGHT")).upper().strip() or "VOO INSIGHT"
     insight_type = str(parsed.get("type") or "tactical").strip().lower()
     if insight_type not in ALLOWED_INSIGHT_TYPES:
         insight_type = "tactical"
-    study_summary = clean_dashes(str(parsed.get("study_summary") or insight)).strip()
+    study_summary = _single_paragraph(str(parsed.get("study_summary") or ""))
     raw_obs = parsed.get("observations")
     observations = []
     if isinstance(raw_obs, list):
         for item in raw_obs[:4]:
-            cleaned_item = clean_dashes(str(item or "")).strip()
+            cleaned_item = _single_paragraph(str(item or ""))
             if cleaned_item:
                 observations.append(cleaned_item)
-    next_move = clean_dashes(str(parsed.get("next_move") or "")).strip()
+    next_move = _single_paragraph(str(parsed.get("next_move") or ""))
 
     return {
         "badge": badge[:60],
@@ -688,19 +688,19 @@ def _validate_and_clean_study(parsed: Optional[dict]) -> Optional[Dict[str, Any]
 
 def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Generate a specific, non-generic fallback study from the user's real dossier
-    whenever the LLM provider is unavailable. Never produces identical generic copy
-    across different goals, bottlenecks, or execution histories.
+    Generate a concise, catchy, non-generic single-paragraph fallback from the
+    user's real dossier whenever the LLM provider is unavailable. Never produces
+    identical boilerplate across different goals, bottlenecks, or histories.
     """
     focus = dossier["focus"]
     patterns = dossier["patterns"]
     telemetry = dossier["telemetry"]
 
     goal = focus.get("business_goal") or "your current business goal"
-    short_goal = goal[:80].rstrip(" .")
-    bottleneck = focus.get("bottleneck_title") or "your primary bottleneck"
+    short_goal = goal[:60].rstrip(" .")
+    bottleneck = (focus.get("bottleneck_title") or "your primary bottleneck")[:70].rstrip(" .")
     day_num = focus.get("active_day", 1)
-    step_text = (focus.get("active_step_text") or "").strip()[:140]
+    short_step = (focus.get("active_step_text") or "").strip()[:80].rstrip(" .")
     total_analyses = patterns.get("total_analyses", 1)
     unique_goals = patterns.get("unique_goal_count", 1)
     total_closed = patterns.get("total_steps_closed", 0)
@@ -712,97 +712,65 @@ def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
     stop_count = patterns.get("most_common_other_stop_count", 0)
     latest_ref = patterns.get("latest_reflection")
 
-    observations: List[str] = []
-    if total_analyses > 1:
-        if unique_goals >= 2:
-            observations.append(
-                f"You have run {total_analyses} Check-ups across {unique_goals} distinct goals, with {total_closed} mission steps closed overall."
-            )
-        else:
-            observations.append(
-                f"You have run {total_analyses} Check-ups iterating on {short_goal}, closing {total_closed} steps total."
-            )
-    else:
-        observations.append(
-            f"This is your first Check-up, targeting \"{short_goal}\" with primary bottleneck \"{bottleneck}\"."
-        )
-
-    if common_stop and stop_count >= 1:
-        observations.append(
-            f"{stop_count} prior incomplete mission{'s' if stop_count != 1 else ''} paused at Step {common_stop}."
-        )
-    elif latest_ref:
-        observations.append(
-            f"Latest reflection (Step {latest_ref['day']}): \"{latest_ref['text'][:110]}\"."
-        )
-
-    observations.append(
-        f"Current streaks: {login_streak}-day login streak vs {step_streak}-day mission step streak."
-    )
-
     if focus.get("all_steps_done"):
         badge = "MISSION COMPLETE"
         insight_type = "milestone"
-        insight = clean_dashes(
-            f"You closed all {focus.get('total_steps', 0)} steps for \"{short_goal}\" directly addressing \"{bottleneck}\". "
-            f"Across {total_analyses} total Check-up{'s' if total_analyses != 1 else ''} ({total_closed} steps closed), compare your reflections against real customer outcomes before choosing your next Check-up."
+        insight = _single_paragraph(
+            f"All {focus.get('total_steps', 0)} steps for \"{short_goal}\" are closed against \"{bottleneck}\". "
+            f"Verify real customer traction across your {total_analyses} Check-up{'s' if total_analyses != 1 else ''} before opening your next plan."
         )
-        next_move = f"Verify one measurable result linked to \"{bottleneck}\" before opening a new Check-up."
     elif is_overdue:
-        badge = "STALL PATTERN" if common_stop == day_num else "EXECUTION STUDY"
+        badge = "EXECUTION STUDY"
         insight_type = "stalled"
-        history_clause = (
-            f"Across your {total_analyses} Check-ups, {stop_count} prior mission{'s' if stop_count != 1 else ''} stalled around Step {common_stop}, "
-            if common_stop
-            else f"On \"{short_goal}\", "
-        )
-        streak_clause = (
-            f"even while keeping a {login_streak}-day login streak active"
+        overdue_tag = f"{int(round(hours_overdue))}h overdue" if hours_overdue >= 1 else "overdue"
+        streak_gap = (
+            f" despite a {login_streak}-day login streak"
             if login_streak > step_streak and login_streak >= 2
-            else f"with Step {day_num} now {int(round(hours_overdue))}h overdue"
+            else ""
         )
-        insight = clean_dashes(
-            f"{history_clause}{streak_clause}. Your diagnosed bottleneck is \"{bottleneck}\". "
-            f"Do not open another plan until you close a smaller proof version of Step {day_num}: {step_text}"
-        )
-        next_move = f"Spend 20 minutes completing the smallest real-world test of Step {day_num} and log what happened."
+        step_cue = short_step or f"Step {day_num}"
+        if common_stop and stop_count >= 1:
+            insight = _single_paragraph(
+                f"You paused around Step {common_stop} in prior runs{streak_gap}, and \"{short_goal}\" ({bottleneck}) is now {overdue_tag}. "
+                f"Shrink Step {day_num} ({step_cue}) into a 20-minute real test today."
+            )
+        else:
+            insight = _single_paragraph(
+                f"For \"{short_goal}\"{streak_gap}, \"{bottleneck}\" sits {overdue_tag} on Step {day_num}. "
+                f"Ship a smaller proof of \"{step_cue}\" before touching anything else."
+            )
     elif latest_ref:
         badge = "REFLECTION SIGNAL"
         insight_type = "tactical"
-        insight = clean_dashes(
-            f"Your earlier note on Step {latest_ref['day']} (\"{latest_ref['text'][:90]}\") shapes how you should approach \"{bottleneck}\" on Step {day_num}. "
-            f"Focus Step {day_num} ({step_text}) strictly on testing that lesson rather than repeating the same motion."
+        step_cue = short_step or f"Step {day_num}"
+        insight = _single_paragraph(
+            f"Your Step {latest_ref['day']} note (\"{latest_ref['text'][:65]}\") points straight at \"{bottleneck}\". "
+            f"Turn Step {day_num} ({step_cue}) into a live test of that fix today."
         )
-        next_move = f"Apply your Step {latest_ref['day']} lesson directly inside Step {day_num} and write what changed."
     elif total_analyses > 1 and total_closed == 0 and login_streak >= 2:
         badge = "FOCUS CHECK"
         insight_type = "stalled"
-        insight = clean_dashes(
-            f"You have run {total_analyses} Check-ups across {unique_goals} goal{'s' if unique_goals != 1 else ''} and hold a {login_streak}-day login streak, yet 0 mission steps are closed. "
-            f"Stay with \"{short_goal}\" today and break the diagnosis loop by finishing Step {day_num}: {step_text}"
+        step_cue = short_step or f"Step {day_num}"
+        insight = _single_paragraph(
+            f"{total_analyses} Check-ups across {unique_goals} goal{'s' if unique_goals != 1 else ''} and a {login_streak}-day login streak show consistency, yet zero steps have closed on \"{bottleneck}\". "
+            f"Finish Step {day_num} ({step_cue}) today to break the planning loop."
         )
-        next_move = f"Close Step {day_num} before running any new Check-up."
     else:
         badge = "EXECUTION STUDY"
         insight_type = "momentum" if step_streak >= 2 else "tactical"
-        insight = clean_dashes(
-            f"For \"{short_goal}\", your primary constraint is \"{bottleneck}\". "
-            f"With a {login_streak}-day login streak and {total_closed} completed step{'s' if total_closed != 1 else ''} across {total_analyses} Check-up{'s' if total_analyses != 1 else ''}, use Step {day_num} ({step_text}) to produce verifiable external evidence."
+        step_cue = short_step or f"Step {day_num}"
+        insight = _single_paragraph(
+            f"Across {total_analyses} Check-up{'s' if total_analyses != 1 else ''}, \"{bottleneck}\" is the real lever for \"{short_goal}\". "
+            f"Use Step {day_num} ({step_cue}) today to pull back one concrete external proof."
         )
-        next_move = f"Define the concrete outcome that proves Step {day_num} moved \"{bottleneck}\" today."
-
-    study_summary = clean_dashes(
-        f"Study across {total_analyses} Check-up{'s' if total_analyses != 1 else ''} ({unique_goals} goal{'s' if unique_goals != 1 else ''}), "
-        f"{total_closed} completed mission step{'s' if total_closed != 1 else ''}, and {patterns.get('total_reflections', 0)} recorded reflection{'s' if patterns.get('total_reflections', 0) != 1 else ''}."
-    )
 
     return {
         "badge": badge,
         "type": insight_type,
         "insight": insight,
-        "study_summary": study_summary,
-        "observations": observations,
-        "next_move": next_move,
+        "study_summary": "",
+        "observations": [],
+        "next_move": "",
     }
 
 
@@ -891,7 +859,7 @@ def get_or_generate_voo_study(
         user_prompt=user_prompt,
         mode="mission_study",
         temperature=0.45,
-        max_tokens=900,
+        max_tokens=350,
         use_web_search=False,
     )
 
