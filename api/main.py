@@ -2046,6 +2046,8 @@ async def startup_event():
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_user_id ON acquisition_events (user_id)"))
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS ix_acquisition_events_campaign ON acquisition_events (campaign)"))
                 _sync_db.execute(text("ALTER TABLE ai_tools ADD COLUMN IF NOT EXISTS embedding TEXT"))
+                # Build Room posts an admin marked off-topic: never indexed (api/services/buildroom_seo.py).
+                _sync_db.execute(text("ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS off_topic BOOLEAN NOT NULL DEFAULT FALSE"))
                 _sync_db.execute(text("""
                     CREATE TABLE IF NOT EXISTS voo_mission_studies (
                         id SERIAL PRIMARY KEY,
