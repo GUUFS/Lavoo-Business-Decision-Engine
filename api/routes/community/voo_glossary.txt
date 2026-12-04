@@ -18,7 +18,7 @@ Missions: a Check-up produces a 7-day execution roadmap made of 7 Missions, one 
 
 Mission Reflection: a short note a user writes after completing a Mission. Reflections are private by default. They appear publicly in The Build Room only if the user turns this on in settings.
 
-Limitation: Lavoo does not yet learn a user's business automatically over time. Each Check-up works from what the user provides.
+Limitation: Each Check-up diagnoses from what the user enters rather than connecting directly to external tools. Inside a user's private Missions workspace, Voo Insight studies their past Check-ups, completed mission steps, reflections, and streaks to coach execution. Voo in The Build Room has no access to any of that private data.
 
 PLANS
 Free plan (Starter): Free forever. Every new account gets 1 free Check-up and 3 days of Premium features with no credit card required. After that, users stay on Starter with 1 Check-up per month, read-only access to past reports, and full access to The Build Room.

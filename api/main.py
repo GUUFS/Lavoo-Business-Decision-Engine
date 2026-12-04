@@ -1894,6 +1894,28 @@ async def startup_event():
                 _sync_db.execute(text("UPDATE user_settings SET show_mission_comments_in_community = FALSE WHERE show_mission_comments_in_community IS NULL"))
                 _sync_db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(20) NOT NULL DEFAULT 'normal_user'"))
                 _sync_db.execute(text("ALTER TABLE ai_tools ADD COLUMN IF NOT EXISTS embedding TEXT"))
+                _sync_db.execute(text("""
+                    CREATE TABLE IF NOT EXISTS voo_mission_studies (
+                        id SERIAL PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        analysis_id INTEGER NOT NULL REFERENCES business_analyses(id) ON DELETE CASCADE,
+                        step_day INTEGER NOT NULL DEFAULT 1,
+                        evidence_hash VARCHAR(64) NOT NULL,
+                        badge VARCHAR(80) NOT NULL,
+                        insight_type VARCHAR(40) NOT NULL DEFAULT 'tactical',
+                        insight_text TEXT NOT NULL,
+                        study_summary TEXT,
+                        observations JSONB,
+                        next_move TEXT,
+                        dossier_snapshot JSONB,
+                        model_used VARCHAR(100),
+                        source VARCHAR(30) NOT NULL DEFAULT 'ai',
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    )
+                """))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS idx_voo_studies_lookup ON voo_mission_studies(user_id, analysis_id, step_day, updated_at DESC)"))
+                _sync_db.execute(text("CREATE INDEX IF NOT EXISTS idx_voo_studies_hash ON voo_mission_studies(evidence_hash)"))
                 _sync_db.commit()
                 logger.info("✓ Schema columns ensured (background)")
             except Exception as _e:

@@ -7,59 +7,17 @@ import logging
 from typing import List, Optional
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 import json
 
-def _ensure_dict(value, field_name: str = "field") -> dict:
-    """Safely coerce any JSON column value to a dict.
-
-    PostgreSQL JSON columns sometimes return raw JSON strings instead of parsed
-    dicts when data was written by older code paths or direct SQL inserts.
-    This guard handles: None, empty string, valid JSON string, and non-dict types.
-    """
-    if value is None:
-        return {}
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str):
-        if not value.strip():
-            return {}
-        try:
-            parsed = json.loads(value)
-            if isinstance(parsed, dict):
-                return parsed
-            logger.warning(f"[Missions] {field_name} parsed to non-dict type {type(parsed).__name__}, using {{}}")
-            return {}
-        except (json.JSONDecodeError, ValueError) as e:
-            logger.error(f"[Missions] {field_name} is an unparseable string: {e!r} | value[:120]: {str(value)[:120]}")
-            return {}
-    logger.warning(f"[Missions] {field_name} unexpected type {type(value).__name__}, using {{}}")
-    return {}
-
-
-def _ensure_list(value, field_name: str = "field") -> list:
-    """Safely coerce any JSON column value to a list."""
-    if value is None:
-        return []
-    if isinstance(value, list):
-        return value
-    if isinstance(value, str):
-        if not value.strip():
-            return []
-        try:
-            parsed = json.loads(value)
-            if isinstance(parsed, list):
-                return parsed
-            logger.warning(f"[Missions] {field_name} parsed to non-list type {type(parsed).__name__}, wrapping")
-            return [parsed] if parsed else []
-        except (json.JSONDecodeError, ValueError) as e:
-            logger.error(f"[Missions] {field_name} is an unparseable string: {e!r}")
-            return []
-    if isinstance(value, dict):
-        return [value]
-    return []
+from decision_engine.voo_study import (
+    coerce_dict as _ensure_dict,
+    coerce_list as _ensure_list,
+    flatten_roadmap_tasks as _flatten_roadmap_tasks,
+    get_or_generate_voo_study,
+)
 
 
 def _parse_action_plans(analysis):
@@ -82,46 +40,6 @@ def _parse_action_plans(analysis):
         else:
             logger.warning(f"[Missions] action_plans[{i}] unexpected type {type(item).__name__}, skipping")
     return result
-
-def _flatten_roadmap_tasks(analysis):
-    """Flatten execution_roadmap phases into an ordered list of individual
-    mission tasks — one per "Day N" shown in the UI.
-
-    Each phase's `tasks` list is de-duplicated the same way the frontend does
-    (normalised first-60-chars match, reset per phase) so the count here always
-    matches the number of "All Tasks" / Day Button entries the user sees.
-    """
-    if not analysis or getattr(analysis, 'execution_roadmap', None) is None:
-        return []
-    roadmap = _ensure_list(getattr(analysis, 'execution_roadmap', []), "execution_roadmap")
-    flattened = []
-    for phase_index, phase in enumerate(roadmap):
-        if isinstance(phase, str):
-            try:
-                phase = json.loads(phase)
-            except (json.JSONDecodeError, ValueError):
-                continue
-        if not isinstance(phase, dict):
-            continue
-        tasks = _ensure_list(phase.get('tasks'), "phase.tasks")
-        seen = set()
-        task_index = 0
-        for t in tasks:
-            text = str(t)
-            key = ' '.join(text.lower().split())[:60]
-            if key in seen:
-                continue
-            seen.add(key)
-            flattened.append({
-                'text': text,
-                'phase': phase.get('phase') or phase.get('title'),
-                # Matches the id the frontend assigns to this same task in
-                # execution-roadmap-enhanced.tsx's roadmap-transform effect,
-                # which is how `roadmap_comments` are keyed.
-                'frontend_id': f"task-{phase_index}-{task_index}",
-            })
-            task_index += 1
-    return flattened[:7]
 
 
 from pydantic import BaseModel
@@ -679,6 +597,92 @@ async def delete_roadmap_comment(
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail="Failed to delete comment")
+
+
+class VooInsightRefreshRequest(BaseModel):
+    day: Optional[int] = None
+    is_overdue: Optional[bool] = None
+    hours_overdue: Optional[float] = None
+
+
+@router.get("/{analysis_id}/voo-insight")
+def get_mission_voo_insight(
+    analysis_id: int,
+    day: Optional[int] = Query(default=None, ge=1, le=30),
+    is_overdue: Optional[bool] = Query(default=None),
+    hours_overdue: Optional[float] = Query(default=None, ge=0.0),
+    force: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return an AI-curated longitudinal Voo Insight study for this mission."""
+    try:
+        analysis = db.query(BusinessAnalysis).filter(
+            BusinessAnalysis.id == analysis_id,
+            BusinessAnalysis.user_id == current_user.id,
+        ).first()
+        if not analysis:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Mission not found",
+            )
+        study = get_or_generate_voo_study(
+            db=db,
+            user=current_user,
+            analysis=analysis,
+            day_num=day,
+            is_overdue=is_overdue,
+            hours_overdue=hours_overdue,
+            force_refresh=force,
+        )
+        return {"success": True, "data": study}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[Missions] Error generating Voo Insight for analysis %s: %s", analysis_id, exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to generate Voo Insight",
+        )
+
+
+@router.post("/{analysis_id}/voo-insight/refresh")
+def refresh_mission_voo_insight(
+    analysis_id: int,
+    body: Optional[VooInsightRefreshRequest] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Force-regenerate the AI-curated Voo Insight study for this mission."""
+    try:
+        analysis = db.query(BusinessAnalysis).filter(
+            BusinessAnalysis.id == analysis_id,
+            BusinessAnalysis.user_id == current_user.id,
+        ).first()
+        if not analysis:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Mission not found",
+            )
+        req = body or VooInsightRefreshRequest()
+        study = get_or_generate_voo_study(
+            db=db,
+            user=current_user,
+            analysis=analysis,
+            day_num=req.day,
+            is_overdue=req.is_overdue,
+            hours_overdue=req.hours_overdue,
+            force_refresh=True,
+        )
+        return {"success": True, "data": study}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("[Missions] Error refreshing Voo Insight for analysis %s: %s", analysis_id, exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to refresh Voo Insight",
+        )
 
 
 @router.get("/{analysis_id}")
