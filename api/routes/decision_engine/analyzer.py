@@ -633,23 +633,10 @@ async def analyze_business_goal(
 
         business_goal = business_goal or ""
         if files:
-            image_bytes_list, document_bytes_list = [], []
-            for file in files:
-                file_bytes = await file.read()
-                filename = getattr(file, "filename", "").lower()
-                if filename.endswith(('.png', '.jpg', '.jpeg', '.gif')):
-                    image_bytes_list.append((file_bytes, filename))
-                elif filename.endswith(('.pdf', '.docx', '.doc', '.xlsx', '.csv', '.txt')):
-                    document_bytes_list.append((file_bytes, filename))
-            if image_bytes_list or document_bytes_list:
-                mm_handler = MultimodalHandler(use_vision_for_images=True)
-                mm_result = mm_handler.process_multimodal_query(
-                    user_query=business_goal, image_bytes_list=image_bytes_list,
-                    document_bytes_list=document_bytes_list, enhance_with_llm=False,
-                )
-                combined = mm_result.get("combined_context", "")
-                if combined:
-                    business_goal = f"{business_goal}\n\n[Additional Context from Uploaded Files]:\n{combined}".strip()
+            # Read the files at the same time, without holding up the server.
+            uploads = await _split_uploads(files)
+            if uploads:
+                business_goal = await _read_uploads(business_goal, uploads)
 
         if not business_goal:
             raise HTTPException(status_code=400, detail="Could not extract any content from the uploaded files to analyze.")
@@ -820,6 +807,84 @@ async def get_analysis_detail(
         )
 
 
+# ── Uploaded files (pictures and documents) ──────────────────────────────
+# Each picture is read by the vision model (a reasoning model, 20-60 s each).
+# They used to be read one after another, in a way that held up the whole
+# server, before the reply even started: 4 screenshots took over 2 minutes,
+# the page gave up ("The server did not answer in time") and every other
+# user's request waited too. Now they are read at the same time, off the
+# server's main loop, and (on the streaming route) after the reply has
+# started, with keep-alives.
+IMAGE_ENDINGS = ('.png', '.jpg', '.jpeg', '.gif')
+DOCUMENT_ENDINGS = ('.pdf', '.docx', '.doc', '.xlsx', '.csv', '.txt')
+# Longest wait for one file; a file that takes longer is left out.
+FILE_READ_SECONDS = 120
+
+
+async def _split_uploads(files) -> List[tuple]:
+    """The uploaded files' bytes as (bytes, lower-case name, "image" or "document");
+    files of other kinds are left out."""
+    uploads = []
+    for file in files:
+        file_bytes = await file.read()
+        filename = (getattr(file, "filename", "") or "").lower()
+        if filename.endswith(IMAGE_ENDINGS):
+            uploads.append((file_bytes, filename, "image"))
+        elif filename.endswith(DOCUMENT_ENDINGS):
+            uploads.append((file_bytes, filename, "document"))
+    return uploads
+
+
+def _uploads_key(uploads: List[tuple]) -> tuple:
+    """The same files give the same key (names and sizes), so a repeat
+    request with the same text and files is known as the same check-up."""
+    return tuple(sorted((name, len(data)) for data, name, _kind in uploads))
+
+
+async def _read_uploads(business_goal: str, uploads: List[tuple]) -> str:
+    """
+    Read every uploaded file and return the goal with what they say added.
+    Pictures are read at the same time (one thread each), documents together;
+    none of it holds up the server, and a file slower than FILE_READ_SECONDS
+    is left out instead of stopping the check-up.
+    """
+    from decision_engine.multimodal.handler import MultimodalHandler
+    handler = MultimodalHandler(use_vision_for_images=True)
+    images = [(data, name) for data, name, kind in uploads if kind == "image"]
+    documents = [(data, name) for data, name, kind in uploads if kind == "document"]
+
+    def _read(image_list, document_list):
+        """Read some files (runs in a thread): what was found in them."""
+        found = handler.process_multimodal_query(
+            user_query=business_goal, image_bytes_list=image_list or None,
+            document_bytes_list=document_list or None, enhance_with_llm=False,
+        )
+        return found.get("extracted_content", {})
+
+    async def _read_in_time(image_list, document_list):
+        """One reading job with its time limit; nothing if it fails or is too slow."""
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(_read, image_list, document_list), FILE_READ_SECONDS)
+        except Exception as exc:
+            logger.warning(f"Uploaded file left out ({[n for _, n in image_list + document_list]}): {exc!r}")
+            return {}
+
+    # 1. One job per picture, one for all the documents, all at the same time.
+    jobs = [_read_in_time([image], []) for image in images]
+    if documents:
+        jobs.append(_read_in_time([], documents))
+    parts = await asyncio.gather(*jobs)
+    # 2. Put what was found together, in the order the files were sent.
+    found = {"images": [], "documents": []}
+    for part in parts:
+        found["images"].extend(part.get("images", []))
+        found["documents"].extend(part.get("documents", []))
+    if not (found["images"] or found["documents"]):
+        return business_goal
+    combined = handler._combine_context(business_goal, found)
+    return f"{business_goal}\n\n[Additional Context from Uploaded Files]:\n{combined}".strip()
+
+
 # Sent first on every stream: an empty 2 KB comment. Some mobile-network
 # proxies hold a reply back until about 2 KB has arrived, which made the
 # check-up look stuck on mobile data while it worked on wifi.
@@ -899,32 +964,19 @@ async def analyze_business_goal_stream(
     if not business_goal and not files:
         raise HTTPException(status_code=400, detail="Business goal or file upload required")
 
-    business_goal = _merge_clarifications_into_goal(business_goal, clarifications)
+    business_goal = _merge_clarifications_into_goal(business_goal, clarifications) or ""
 
-    if files:
-        image_bytes_list, document_bytes_list = [], []
-        for file in files:
-            file_bytes = await file.read()
-            filename = getattr(file, "filename", "").lower()
-            if filename.endswith(('.png', '.jpg', '.jpeg', '.gif')):
-                image_bytes_list.append((file_bytes, filename))
-            elif filename.endswith(('.pdf', '.docx', '.doc', '.xlsx', '.csv', '.txt')):
-                document_bytes_list.append((file_bytes, filename))
-        if image_bytes_list or document_bytes_list:
-            mm_handler = MultimodalHandler(use_vision_for_images=True)
-            mm_result = mm_handler.process_multimodal_query(
-                user_query=business_goal, image_bytes_list=image_bytes_list,
-                document_bytes_list=document_bytes_list, enhance_with_llm=False,
-            )
-            combined = mm_result.get("combined_context", "")
-            if combined:
-                business_goal = f"{business_goal}\n\n[Additional Context from Uploaded Files]:\n{combined}".strip()
+    # Only the files' bytes here (quick). They are read (the slow part) inside
+    # the check-up below, after the reply has started and with keep-alives.
+    uploads = await _split_uploads(files) if files else []
 
-    if not business_goal:
-        raise HTTPException(status_code=400, detail="Could not extract content from uploaded files")
+    if not business_goal and not uploads:
+        raise HTTPException(status_code=400, detail="Could not read the uploaded files. Use PNG, JPG, GIF, PDF, Word, Excel, CSV or TXT.")
 
     from sqlalchemy import desc as _desc
-    if business_goal.strip():
+    # The saved result for the same text (with files the saved text includes
+    # what the files said, so this only applies without files).
+    if business_goal.strip() and not uploads:
         recent = (
             db.query(BusinessAnalysis)
             .filter(BusinessAnalysis.user_id == user_id, BusinessAnalysis.business_goal == business_goal)
@@ -944,7 +996,9 @@ async def analyze_business_goal_stream(
 
     # The same check-up is already running (the page lost its connection
     # and asked again): wait for that one and send its result here.
-    run_key = (user_id, business_goal)
+    # Keyed on what the user sent (text + file names and sizes), not on what
+    # the files are read as, which can differ from one reading to the next.
+    run_key = (user_id, business_goal, _uploads_key(uploads))
     running = _running_analyses.get(run_key)
     if running and not running["task"].done():
         running["listeners"] += 1
@@ -994,12 +1048,21 @@ async def analyze_business_goal_stream(
 
     async def _run_analysis():
         try:
+            # 1. Read the uploaded files first (pictures at the same time).
+            goal = business_goal
+            if uploads:
+                await _progress_callback(5, f"Reading your {len(uploads)} file{'s' if len(uploads) != 1 else ''}")
+                goal = await _read_uploads(business_goal, uploads)
+                if not goal.strip():
+                    raise ValueError("Could not read anything from the uploaded files. Please add a short description.")
+
+            # 2. The check-up itself.
             from decision_engine.founder_context import build_founder_context
             founder_context = build_founder_context(db, user_id, _has_answers(clarifications))
 
             analyzer = create_analyzer(db)
             result = await analyzer.analyze(
-                user_query=business_goal,
+                user_query=goal,
                 user_id=user_id,
                 progress_callback=_progress_callback,
                 founder_context=founder_context,
@@ -1011,7 +1074,7 @@ async def analyze_business_goal_stream(
                     _enrich_stacks_background,
                     analysis_id=result["data"]["analysis_id"],
                     raw_stacks=_raw_stacks,
-                    user_query=business_goal,
+                    user_query=goal,
                     bottleneck_title=_bottleneck_title,
                 )
             # Tools the analysis suggested that the catalog doesn't have
