@@ -391,6 +391,38 @@ def create_refresh_token(data: dict, expires_delta: timedelta | None = None):
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
+def sign_in(user: User, response: Response) -> dict:
+    """
+    Sign a user in: make their tokens, set the two cookies, and return the
+    same answer /login gives. Used by /login and by /signup/verify, so a new
+    user is signed in the moment their email code is right.
+    """
+    role = get_effective_role(user)
+    claims = {"sub": user.email, "role": role, "id": user.id, "is_admin": user.is_admin}
+    # 1. The tokens: a 7-day access token and a 30-day refresh token.
+    access_token = create_access_token(data=claims, expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
+    refresh_token = create_refresh_token(claims)
+    # 2. The cookies (the website also keeps the access token itself).
+    response.set_cookie(
+        key="access_token",
+        value=access_token,
+        httponly=False,  # Allow frontend to read for API headers (e.g., Stripe History)
+        secure=IS_PRODUCTION,  # True in production, False in development
+        samesite="None" if IS_PRODUCTION else "lax",  # "None" for production (Stripe), "lax" for development
+        max_age=60 * 60 * 24 * 7  # 7 days to match token expiration
+    )
+    response.set_cookie(
+        key="refresh_token",
+        value=refresh_token,
+        httponly=True,
+        secure=IS_PRODUCTION,
+        samesite="None" if IS_PRODUCTION else "lax",
+        max_age=60 * 60 * 24 * 30  # 30 days
+    )
+    # 3. The answer the website stores about the signed-in user.
+    return build_auth_response_payload(user, access_token=access_token, token_type="bearer")
+
+
 
 
 
@@ -479,43 +511,9 @@ def login(request: ShowUser, response: Response, fastapi_request: Request, db: S
 
     db.commit()
 
-    role = get_effective_role(user)
-
-    # Generate access token with extended expiration
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.email, "role": role, "id": user.id, "is_admin": user.is_admin},
-        expires_delta=access_token_expires
-    )
-
-    refresh_token = create_refresh_token({"sub": user.email, "role": role, "id": user.id, "is_admin": user.is_admin})
-
-    # Set cookies with extended max_age
-    response.set_cookie(
-        key="access_token",
-        value=access_token,
-        httponly=False,  # Allow frontend to read for API headers (e.g., Stripe History)
-        secure=IS_PRODUCTION,  # True in production, False in development
-        samesite="None" if IS_PRODUCTION else "lax",  # "None" for production (Stripe), "lax" for development
-        max_age=60 * 60 * 24 * 7  # 7 days to match token expiration
-    )
-
-    response.set_cookie(
-        key="refresh_token",
-        value=refresh_token,
-        httponly=True,
-        secure=IS_PRODUCTION,
-        samesite="None" if IS_PRODUCTION else "lax",
-        max_age=60 * 60 * 24 * 30  # 30 days
-    )
-
-    logger.info(f"User logged in: {user.email}, role: {role}")
-
-    return build_auth_response_payload(
-        user,
-        access_token=access_token,
-        token_type="bearer",
-    )
+    # Tokens, cookies and the answer (shared with /signup/verify).
+    logger.info(f"User logged in: {user.email}, role: {get_effective_role(user)}")
+    return sign_in(user, response)
 
 
 @router.post("/refresh", response_model=AuthResponse)

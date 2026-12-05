@@ -3,7 +3,7 @@
 # import the fastAPI library into
 import os
 
-from fastapi import APIRouter, Depends, Form, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException, Response
 
 from datetime import datetime, timedelta, timezone
 
@@ -161,6 +161,7 @@ def signup(
 @router.post("/signup/verify")
 def verify_signup(
     background_tasks: BackgroundTasks,
+    response: Response,
     email: str = Form(...),
     code: str = Form(...),
     db: Session = Depends(get_db),
@@ -324,7 +325,15 @@ def verify_signup(
         new_user.name
     )
 
+    # Sign the new user straight in (tokens + cookies), so the website opens
+    # their account instead of sending them to the sign-in page. The old
+    # fields stay for anything that still reads them.
+    from api.routes.auth.login import sign_in
+    new_user.last_login = datetime.now(timezone.utc)
+    db.commit()
+    session = sign_in(new_user, response)
     return {
+        **session,
         "message": "User created successfully",
         "user_id": new_user.id,
         "referral_code": new_user.referral_code,
