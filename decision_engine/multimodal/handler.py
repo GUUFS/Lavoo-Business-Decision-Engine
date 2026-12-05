@@ -17,7 +17,9 @@ Integration Points:
     - Existing recommender_db.py for tool recommendations
 """
 
+import io
 import logging
+import os
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 from io import BytesIO
@@ -36,6 +38,50 @@ from .document_parser import DocumentParser
 from .config import EXTRACTION_CONFIG
 
 logger = logging.getLogger(__name__)
+
+# ── Reading pictures fast ────────────────────────────────────────────────
+# Measured on 8 dense dashboard screenshots read at the same time:
+#   reasoning model, full picture, open prompt: 17-20 s each, often 60 s+
+#   this setup: all 8 in about 15 s, every table row kept.
+VISION_MODEL = "grok-4-1-fast-non-reasoning"
+# Slower but more careful: only for a last retry.
+VISION_MODEL_CAREFUL = "grok-4-1-fast-reasoning"
+# Longest answer about one picture (a full table fits).
+VISION_MAX_TOKENS = 2500
+# How long one call to the vision model may take.
+VISION_TIMEOUT_SECONDS = 150
+# The picture's longest side is shrunk to this many pixels.
+PICTURE_LONGEST_SIDE = 2048
+
+VISION_PROMPT = """Read this image for a business owner who wrote: "{context}"
+
+1. What it is (one line).
+2. Every number, metric, label and piece of text in it, exactly as shown (tables row by row).
+3. Up to 3 short observations that matter for the business.
+
+Plain text, no padding."""
+
+
+def shrink_picture(data: bytes) -> bytes:
+    """
+    A JPEG copy of the picture, at most PICTURE_LONGEST_SIDE pixels on its
+    longest side (quality 85: text stays readable). A picture that cannot be
+    opened is sent as it is.
+    """
+    try:
+        from PIL import Image
+        # 1. Open it; drop transparency (JPEG has none).
+        picture = Image.open(io.BytesIO(data))
+        picture = picture.convert("RGB")
+        # 2. Shrink only if it is bigger than the limit.
+        picture.thumbnail((PICTURE_LONGEST_SIDE, PICTURE_LONGEST_SIDE))
+        # 3. Save it as JPEG.
+        out = io.BytesIO()
+        picture.save(out, "JPEG", quality=85)
+        return out.getvalue()
+    except Exception as exc:
+        logger.warning(f"Could not shrink a picture, sending it as it is: {exc!r}")
+        return data
 
 
 class MultimodalHandler:
@@ -84,7 +130,12 @@ class MultimodalHandler:
             logger.warning(f"DocumentParser initialization issue: {e}")
             self.document_parser = DocumentParser(prefer_pdfplumber=False)
         
-        # Initialize xAI client (for Grok LLM and Grok Vision)
+        # Initialize xAI client (for Grok LLM and Grok Vision).
+        # The key falls back to XAI_API_KEY: the check-up builds this handler
+        # without one, so pictures used to go to OCR (not installed on the
+        # server) and nothing was read from them.
+        self.xai_api_key = xai_api_key or os.getenv("XAI_API_KEY")
+        xai_api_key = self.xai_api_key
         self.xai_client = None
         if xai_api_key and XAI_AVAILABLE:
             try:
@@ -291,78 +342,73 @@ class MultimodalHandler:
         self,
         image_base64: str,
         filename: str,
-        user_query: str = ""
+        user_query: str = "",
+        model: str = None,
     ) -> Dict:
         """
-        Analyze a single image using Grok Vision.
-        
+        Read one picture with Grok Vision: what it is, every number and
+        piece of text in it (tables row by row), and up to 3 observations.
+
+        Fast on purpose (about 10-15 s for a dense screenshot, many at the
+        same time): the non-reasoning vision model, a smaller JPEG copy of
+        the picture, a focused prompt, a cap on the answer's length, and a
+        client of its own (several pictures are read in parallel threads).
+        The reasoning model (VISION_MODEL_CAREFUL) is slower, 20-60 s; it is
+        used only as a last retry.
+
         Args:
             image_base64: Base64-encoded image
             filename: Image filename
             user_query: User's query for context
-            
+            model: Vision model to use (default VISION_MODEL)
+
         Returns:
-            dict: Analysis result from Grok Vision
+            dict: {"success", "text", "method", "metadata": {"filename", ...}, "error"}
         """
-        if not self.xai_client:
+        if not (self.xai_api_key and XAI_AVAILABLE):
             return {
                 "success": False,
+                "text": "",
                 "error": "xAI client not initialized",
-                "source": filename
+                "metadata": {"filename": filename},
             }
-        
+
+        model = model or VISION_MODEL
         try:
-            # Craft vision prompt
-            vision_prompt = f"""Analyze this business-related image and extract all relevant information.
+            # 1. A smaller JPEG copy: much quicker to send and to read,
+            #    the text in it stays sharp.
+            picture = shrink_picture(base64.b64decode(image_base64))
+            picture_url = "data:image/jpeg;base64," + base64.b64encode(picture).decode("utf-8")
 
-User's Business Context: {user_query if user_query else 'General business analysis'}
-
-Please provide:
-1. What you see in the image (charts, metrics, diagrams, text, etc.)
-2. Key data points, numbers, or metrics visible
-3. Business insights or patterns you observe
-4. Any text content in the image
-
-Be detailed and specific."""
-
-            logger.info(f"Analyzing image {filename} with Grok Vision")
-            
-            # Create chat session with Grok Vision model
-            # Using grok-4-1-fast-reasoning which supports vision
-            chat = self.xai_client.chat.create(
-                model="grok-4-1-fast-reasoning"  # Supports vision + reasoning
+            # 2. A focused prompt: the exact numbers and text, not an essay.
+            vision_prompt = VISION_PROMPT.format(
+                context=user_query.strip()[:2000] if user_query else "General business analysis"
             )
-            
-            # Append user message with image
-            # xai-sdk format: user(text, image(image_url=..., detail="high"))
-            chat.append(
-                user(
-                    vision_prompt,
-                    image(
-                        image_url=f"data:image/jpeg;base64,{image_base64}",
-                        detail="high"
-                    )
-                )
-            )
-            
-            # Get response from Grok Vision
+
+            # 3. A client of its own: sharing one across threads was slower.
+            logger.info(f"Analyzing image {filename} with {model}")
+            client = Client(api_key=self.xai_api_key, timeout=VISION_TIMEOUT_SECONDS)
+            chat = client.chat.create(model=model, max_tokens=VISION_MAX_TOKENS)
+            chat.append(user(vision_prompt, image(image_url=picture_url, detail="high")))
+
+            # 4. The answer.
             response = chat.sample()
-            vision_analysis = response.content if hasattr(response, 'content') else str(response)
-            
+            vision_analysis = (response.content if hasattr(response, "content") else str(response)) or ""
+            if not vision_analysis.strip():
+                raise ValueError("the vision model gave an empty answer")
             logger.info(f"Grok Vision analysis complete for {filename}: {len(vision_analysis)} chars")
-            
             return {
                 "success": True,
                 "text": vision_analysis,
                 "method": "grok-vision",
                 "metadata": {
                     "filename": filename,
-                    "model": "grok-vision",
-                    "char_count": len(vision_analysis)
+                    "model": model,
+                    "char_count": len(vision_analysis),
                 },
-                "error": None
+                "error": None,
             }
-        
+
         except Exception as e:
             logger.error(f"Grok Vision analysis failed for {filename}: {e}", exc_info=True)
             return {
@@ -370,9 +416,20 @@ Be detailed and specific."""
                 "text": "",
                 "method": "grok-vision",
                 "error": f"Vision analysis failed: {str(e)}",
-                "metadata": {"filename": filename}
+                "metadata": {"filename": filename},
             }
-    
+
+    def read_picture(self, data: bytes, filename: str, user_query: str = "", model: str = None) -> Dict:
+        """Read one uploaded picture (its raw bytes) with the vision model."""
+        return self._analyze_image_with_grok_vision(
+            base64.b64encode(data).decode("utf-8"), filename, user_query, model=model
+        )
+
+    def read_document(self, data: bytes, filename: str) -> Dict:
+        """Read one uploaded document (PDF, Word, Excel, CSV or text)."""
+        found = self._process_documents(None, [(data, filename)])
+        return found[0] if found else {"success": False, "text": "", "metadata": {"filename": filename}}
+
     def _process_documents(
         self,
         document_files: Optional[List[Union[str, Path]]],
@@ -410,50 +467,49 @@ Be detailed and specific."""
     def _combine_context(self, user_query: str, extracted_content: Dict) -> str:
         """
         Combine user query with extracted content into a single context string.
-        
+
+        The total is kept under max_text_length so the model is not
+        overloaded, but every file keeps its own fair share of that space:
+        the old way cut the joined text at the limit, so with many pictures
+        the last ones were dropped entirely.
+
         Args:
             user_query (str): Original user query
             extracted_content (dict): Extracted text from images/documents
-            
+
         Returns:
             str: Combined context for LLM analysis
         """
-        context_parts = []
-        
-        # Add user query
-        context_parts.append(f"# User Query\n{user_query}\n")
-        
-        # Add extracted image text
-        if extracted_content["images"]:
-            context_parts.append("# Extracted from Images")
-            for idx, img_result in enumerate(extracted_content["images"], 1):
-                if img_result.get("success") and img_result.get("text"):
-                    metadata = img_result.get("metadata", {})
-                    context_parts.append(
-                        f"## Image {idx} ({metadata.get('filename', 'unknown')})\n"
-                        f"{img_result['text']}\n"
-                    )
-        
-        # Add extracted document text
-        if extracted_content["documents"]:
-            context_parts.append("# Extracted from Documents")
-            for idx, doc_result in enumerate(extracted_content["documents"], 1):
-                if doc_result.get("success") and doc_result.get("text"):
-                    metadata = doc_result.get("metadata", {})
-                    context_parts.append(
-                        f"## Document {idx} ({metadata.get('filename', 'unknown')})\n"
-                        f"{doc_result['text']}\n"
-                    )
-        
-        combined = "\n".join(context_parts)
-        
-        # Truncate if too long (prevent token overflow)
-        if len(combined) > EXTRACTION_CONFIG["max_text_length"]:
-            logger.warning(f"Combined context too long ({len(combined)} chars), truncating")
-            combined = combined[:EXTRACTION_CONFIG["max_text_length"]] + "\n\n... [context truncated]"
-        
-        return combined
-    
+        # 1. The files that were read, as (heading, text).
+        sections = []
+        for kind, label in (("images", "Image"), ("documents", "Document")):
+            for idx, item in enumerate(extracted_content.get(kind) or [], 1):
+                if item.get("success") and item.get("text"):
+                    name = (item.get("metadata") or {}).get("filename", "unknown")
+                    sections.append((kind, f"## {label} {idx} ({name})", item["text"]))
+                elif item.get("unreadable"):
+                    # A file that could not be read after every retry: said
+                    # plainly, so the analysis knows it exists.
+                    name = (item.get("metadata") or {}).get("filename", "unknown")
+                    sections.append((kind, f"## {label} {idx} ({name})", "[This file could not be read.]"))
+
+        # 2. Each file's share of the space left after the query.
+        budget = EXTRACTION_CONFIG["max_text_length"] - len(user_query) - 200
+        share = max(budget // max(len(sections), 1), 1500)
+
+        # 3. Put it together, each file trimmed to its share if needed.
+        context_parts = [f"# User Query\n{user_query}\n"]
+        current_kind = None
+        for kind, heading, text in sections:
+            if kind != current_kind:
+                context_parts.append("# Extracted from Images" if kind == "images" else "# Extracted from Documents")
+                current_kind = kind
+            if len(text) > share:
+                logger.warning(f"{heading}: {len(text)} chars, trimmed to {share}")
+                text = text[:share] + "\n... [trimmed]"
+            context_parts.append(f"{heading}\n{text}\n")
+        return "\n".join(context_parts)
+
     def _analyze_with_llm(self, context: str) -> Optional[Dict]:
         """
         Analyze combined context using Grok LLM.

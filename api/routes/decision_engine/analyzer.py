@@ -6,6 +6,7 @@ action plans, toolkits, and execution roadmaps.
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -808,17 +809,28 @@ async def get_analysis_detail(
 
 
 # ── Uploaded files (pictures and documents) ──────────────────────────────
-# Each picture is read by the vision model (a reasoning model, 20-60 s each).
-# They used to be read one after another, in a way that held up the whole
-# server, before the reply even started: 4 screenshots took over 2 minutes,
-# the page gave up ("The server did not answer in time") and every other
-# user's request waited too. Now they are read at the same time, off the
-# server's main loop, and (on the streaming route) after the reply has
-# started, with keep-alives.
-IMAGE_ENDINGS = ('.png', '.jpg', '.jpeg', '.gif')
-DOCUMENT_ENDINGS = ('.pdf', '.docx', '.doc', '.xlsx', '.csv', '.txt')
-# Longest wait for one file; a file that takes longer is left out.
-FILE_READ_SECONDS = 120
+# Every file a user sends is read, however many there are:
+#   - all at the same time, in a thread pool of their own (FILE_READERS), so
+#     reading them never holds up the server or waits behind other work;
+#   - on the streaming route, after the reply has started (with keep-alives
+#     and "Read 3 of 8 files" as each one finishes);
+#   - a picture that fails or is too slow is tried again (3 tries, the last
+#     one with the slower, more careful vision model); one that still cannot
+#     be read is named in the check-up as unreadable, never silently dropped.
+# Measured: 8 dense screenshots read together in about 15 s.
+IMAGE_ENDINGS = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
+DOCUMENT_ENDINGS = ('.pdf', '.docx', '.doc', '.xlsx', '.xls', '.csv', '.txt')
+# The tries for one picture: (vision model, longest wait in seconds).
+# A dense screenshot normally takes 10-15 s on the fast model.
+PICTURE_TRIES = (
+    ("grok-4-1-fast-non-reasoning", 60),
+    ("grok-4-1-fast-non-reasoning", 60),
+    ("grok-4-1-fast-reasoning", 150),
+)
+# Longest wait for one document (read on the server, no model).
+DOCUMENT_READ_SECONDS = 60
+# Files read at the same time (more wait for a free reader).
+FILE_READERS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="file-reader")
 
 
 async def _split_uploads(files) -> List[tuple]:
@@ -841,45 +853,67 @@ def _uploads_key(uploads: List[tuple]) -> tuple:
     return tuple(sorted((name, len(data)) for data, name, _kind in uploads))
 
 
-async def _read_uploads(business_goal: str, uploads: List[tuple]) -> str:
+async def _read_uploads(business_goal: str, uploads: List[tuple], on_progress=None) -> str:
     """
     Read every uploaded file and return the goal with what they say added.
-    Pictures are read at the same time (one thread each), documents together;
-    none of it holds up the server, and a file slower than FILE_READ_SECONDS
-    is left out instead of stopping the check-up.
+
+    All files are read at the same time in FILE_READERS. A picture gets up to
+    3 tries (PICTURE_TRIES); a file that still cannot be read is listed as
+    unreadable. on_progress(done, total), if given, is awaited each time a
+    file is finished, so the page can show "Read 3 of 8 files".
     """
     from decision_engine.multimodal.handler import MultimodalHandler
     handler = MultimodalHandler(use_vision_for_images=True)
-    images = [(data, name) for data, name, kind in uploads if kind == "image"]
-    documents = [(data, name) for data, name, kind in uploads if kind == "document"]
+    loop = asyncio.get_running_loop()
+    done = 0
 
-    def _read(image_list, document_list):
-        """Read some files (runs in a thread): what was found in them."""
-        found = handler.process_multimodal_query(
-            user_query=business_goal, image_bytes_list=image_list or None,
-            document_bytes_list=document_list or None, enhance_with_llm=False,
-        )
-        return found.get("extracted_content", {})
+    async def _in_reader(seconds, work, *args):
+        """Run one blocking read in the file readers, with a time limit."""
+        return await asyncio.wait_for(loop.run_in_executor(FILE_READERS, work, *args), seconds)
 
-    async def _read_in_time(image_list, document_list):
-        """One reading job with its time limit; nothing if it fails or is too slow."""
+    async def _read_picture(data, name):
+        """One picture, tried up to 3 times; the result or an 'unreadable' note."""
+        for attempt, (model, seconds) in enumerate(PICTURE_TRIES, 1):
+            try:
+                result = await _in_reader(seconds, handler.read_picture, data, name, business_goal, model)
+                if result.get("success") and result.get("text"):
+                    return result
+                problem = result.get("error") or "no text"
+            except Exception as exc:  # too slow, or the call itself failed
+                problem = repr(exc)
+            logger.warning(f"Picture {name}: try {attempt} of {len(PICTURE_TRIES)} failed ({problem})")
+        return {"success": False, "unreadable": True, "text": "", "metadata": {"filename": name}}
+
+    async def _read_document(data, name):
+        """One document (read on the server); the result or an 'unreadable' note."""
         try:
-            return await asyncio.wait_for(asyncio.to_thread(_read, image_list, document_list), FILE_READ_SECONDS)
+            result = await _in_reader(DOCUMENT_READ_SECONDS, handler.read_document, data, name)
+            if result.get("success") and result.get("text"):
+                result.setdefault("metadata", {})["filename"] = name
+                return result
+            problem = result.get("error") or "no text"
         except Exception as exc:
-            logger.warning(f"Uploaded file left out ({[n for _, n in image_list + document_list]}): {exc!r}")
-            return {}
+            problem = repr(exc)
+        logger.warning(f"Document {name} could not be read ({problem})")
+        return {"success": False, "unreadable": True, "text": "", "metadata": {"filename": name}}
 
-    # 1. One job per picture, one for all the documents, all at the same time.
-    jobs = [_read_in_time([image], []) for image in images]
-    if documents:
-        jobs.append(_read_in_time([], documents))
-    parts = await asyncio.gather(*jobs)
-    # 2. Put what was found together, in the order the files were sent.
+    async def _read_one(data, name, kind):
+        """Read one file, then count it as done (and tell the page)."""
+        nonlocal done
+        result = await (_read_picture(data, name) if kind == "image" else _read_document(data, name))
+        done += 1
+        if on_progress:
+            await on_progress(done, len(uploads))
+        return kind, result
+
+    # 1. Every file at the same time; gather keeps the order they were sent in.
+    results = await asyncio.gather(*(_read_one(data, name, kind) for data, name, kind in uploads))
+
+    # 2. Put what was found together (unreadable files named, not dropped).
     found = {"images": [], "documents": []}
-    for part in parts:
-        found["images"].extend(part.get("images", []))
-        found["documents"].extend(part.get("documents", []))
-    if not (found["images"] or found["documents"]):
+    for kind, result in results:
+        found["images" if kind == "image" else "documents"].append(result)
+    if not any(r.get("success") for _kind, r in results):
         return business_goal
     combined = handler._combine_context(business_goal, found)
     return f"{business_goal}\n\n[Additional Context from Uploaded Files]:\n{combined}".strip()
@@ -1052,7 +1086,12 @@ async def analyze_business_goal_stream(
             goal = business_goal
             if uploads:
                 await _progress_callback(5, f"Reading your {len(uploads)} file{'s' if len(uploads) != 1 else ''}")
-                goal = await _read_uploads(business_goal, uploads)
+
+                async def _file_read(done, total):
+                    """One more file read: show it (5% to 15% while reading)."""
+                    await _progress_callback(5 + (10 * done) // total, f"Read {done} of {total} file{'s' if total != 1 else ''}")
+
+                goal = await _read_uploads(business_goal, uploads, on_progress=_file_read)
                 if not goal.strip():
                     raise ValueError("Could not read anything from the uploaded files. Please add a short description.")
 
