@@ -21,6 +21,8 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
+import re
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
@@ -36,30 +38,49 @@ from decision_engine.voo_llm import call_voo_llm, clean_dashes, parse_json_objec
 
 logger = logging.getLogger(__name__)
 
-VOO_STUDY_PROMPT_VERSION = "v1.1"
+VOO_STUDY_PROMPT_VERSION = "v2.0"
 ALLOWED_INSIGHT_TYPES = {"stalled", "momentum", "tactical", "milestone"}
+_INFLIGHT_STUDY_KEYS: set = set()
+_INFLIGHT_LOCK = threading.Lock()
+
+_DOMAIN_STOPWORDS = {
+    "about", "after", "aim", "aims", "all", "also", "an", "and", "another",
+    "any", "are", "as", "at", "be", "because", "before", "between", "both",
+    "build", "building", "built", "business", "but", "by", "called", "can",
+    "company", "create", "currently", "customer", "customers", "day", "days",
+    "do", "does", "done", "each", "first", "for", "from", "get", "getting",
+    "goal", "goals", "good", "grow", "growing", "have", "having", "help",
+    "helping", "here", "how", "into", "just", "launch", "launching", "like",
+    "make", "making", "more", "most", "much", "need", "new", "next", "not",
+    "now", "of", "on", "one", "only", "or", "other", "our", "out", "over",
+    "people", "per", "plan", "platform", "product", "products", "same", "sell",
+    "selling", "service", "services", "should", "since", "some", "start",
+    "starting", "step", "steps", "still", "such", "that", "the", "their",
+    "them", "then", "there", "these", "they", "this", "those", "through",
+    "time", "today", "total", "use", "using", "very", "via", "want", "way",
+    "week", "weekly", "well", "what", "when", "where", "which", "while", "who",
+    "why", "will", "with", "within", "work", "working", "would", "you", "your",
+}
 
 VOO_STUDY_SYSTEM_PROMPT = """IDENTITY
 
 You are Voo, Lavoo's sharp, plainspoken thinking partner and diagnostic execution analyst.
-You are writing a private Voo Insight inside a narrow Decision Engine sidebar card.
+You are writing a private Voo Insight inside a narrow Decision Engine sidebar card for ONE specific mission.
 
 YOUR JOB
 
-Read this founder's full longitudinal dossier:
-1. All previous Check-up analyses (business goals, recurring bottlenecks, constraints, what-to-stop directives, and whether they are compounding on one venture or jumping across ideas).
-2. Cross-mission execution patterns (completed steps vs where prior missions paused, reflections, roadmap notes, prior AI observations, and timeline stretches).
-3. Consistency telemetry (login streak vs check-up streak vs mission step streak, days since last executed step, and overdue hours).
-
-Synthesize ALL of that intelligence into ONE catchy, tight, hard-hitting paragraph (25 to 45 words total, max 2 short sentences).
+Read this founder's longitudinal dossier, anchored on `current_mission` and `this_mission_vs_others`:
+1. Start from THIS mission's concrete goal, primary bottleneck, `what_to_stop`, reflections, active step, and current progress.
+2. Pull the specific pattern from their OTHER analyses (`other_analyses_before_this`, `other_analyses_created_after_this`, `related_analyses`, `cross_analysis_summary`, and `user_telemetry`) that directly illuminates how to execute THIS mission right now.
+3. Follow `this_mission_vs_others.recommended_focus_angle` so each mission surfaces the most useful lens for THAT mission rather than repeating an account-wide summary.
 
 HARD RULES
 
 - STRICT LENGTH & FORMAT: Output ONE single paragraph only (25 to 45 words, 2 short sentences, zero line breaks, zero bullet lists). Make every word earn its place so a busy founder absorbs the diagnosis in 3 seconds.
-- BE CATCHY & SHARP: Write like an incisive co-founder. Put the punchy contrast or recurring pattern in Sentence 1, and tie it straight into today's concrete step in Sentence 2.
-- NEVER WRITE GENERIC BOILERPLATE: Another founder stopping at the same step number on a different analysis must NEVER get similar wording. Anchor the paragraph in this founder's specific ventures, bottleneck, reflection, stall habit, or active step.
+- ANTI-REPETITION RULE: `prior_insights_already_shown` lists insights ALREADY displayed on this founder's other analyses. NEVER repeat the same opening formula, cross-business enumeration (e.g. "You jump from X to Y to Z..."), or "closed only N steps total" scold if a prior insight already used that angle. Give THIS mission a genuinely distinct insight.
+- RESPECT CHRONOLOGY: Check `chronology.earlier_analyses` vs `chronology.later_analyses`. Never claim an older analysis was a new pivot away from a check-up that was created AFTER it. If newer check-ups were created after this unfinished mission, call that out cleanly.
+- SPOTLIGHT WHAT DIFFERS HERE: Notice if this mission actually progressed deeper than others (`is_deepest_progress`), shares a concrete operational trap with one sibling mission (`related_analyses`), or already contains direct market reflection (`reflections_this_mission`). Connect Sentence 1's cross-analysis pattern straight into today's `active_step_text` in Sentence 2.
 - HONEST NUMBERS ONLY: Cite ONLY real numbers from their dossier (never invent percentages or fake benchmarks like "cuts completion by 20%").
-- CALL OUT GAPS & SIGNALS: If their login streak is high while mission steps sit unfinished, expose the gap between checking in and shipping. If a prior reflection mentions real market resistance (e.g. 0 replies, pricing pushback), weave that directly into the move.
 - PLAIN ENGLISH & CLEAN PUNCTUATION: Warm underneath, direct on top. Zero buzzwords ("unlock", "game-changer", "leverage", "at the end of the day"). Zero em dashes and zero en dashes; use commas, parentheses, colons, or periods.
 
 OUTPUT FORMAT
@@ -67,7 +88,7 @@ OUTPUT FORMAT
 Return only one valid JSON object with exactly these keys:
 {
   "type": "one of: stalled, momentum, tactical, milestone",
-  "insight": "25 to 45 words in ONE catchy paragraph (max 2 sentences, no line breaks). Sentence 1 hooks the real pattern across their Check-ups, missions, reflections, or streaks. Sentence 2 connects it directly to today's active step."
+  "insight": "25 to 45 words in ONE catchy paragraph (max 2 sentences, no line breaks). Sentence 1 connects the most relevant pattern across their other analyses, reflections, or streaks to THIS mission. Sentence 2 ties directly into today's active step."
 }
 No markdown, no code fences, no extra fields.
 """
@@ -262,6 +283,75 @@ def _overdue_bucket(is_overdue: bool, hours_overdue: float) -> str:
     return "overdue_48h_plus"
 
 
+def _extract_domain_tokens(*texts: str) -> set:
+    """Extract normalized domain/operational keywords for cross-mission comparison."""
+    tokens = set()
+    for text in texts:
+        for raw in re.findall(r"[a-z0-9]{3,}", (text or "").lower()):
+            word = raw[:-1] if len(raw) > 4 and raw.endswith("s") and not raw.endswith("ss") else raw
+            if word not in _DOMAIN_STOPWORDS and not word.isdigit():
+                tokens.add(word)
+    return tokens
+
+
+_ANGLE_GUIDANCE: Dict[str, str] = {
+    "milestone_verify": "All steps here are checked off; ask for tangible customer/revenue proof before opening another plan.",
+    "progress_leader_push": "This mission closed more steps than your other check-ups; diagnose what specifically stalls this deeper handoff step rather than scolding total steps.",
+    "own_reflection_breakthrough": "Use a reflection or note written inside THIS mission as the hook, linking it to what other plans overlooked.",
+    "related_mission_bridge": "Connect THIS mission to the shared bottleneck or workflow lesson in `related_analyses[0]` without listing unrelated businesses.",
+    "superseded_unfinished_plan": "Highlight that newer check-ups were launched after this unfinished plan, and focus straight on unblocking this Step.",
+    "streak_vs_execution_gap": "Contrast steady login or check-up consistency with this mission's active/overdue step.",
+    "bottleneck_and_stop_guard": "Focus squarely on THIS mission's primary bottleneck and `what_to_stop` guard tied to today's step.",
+}
+
+
+def _select_focus_angle(
+    target_summary: Optional[Dict[str, Any]],
+    focus_payload: Dict[str, Any],
+    related_analyses: List[Dict[str, Any]],
+    earlier_analyses: List[Dict[str, Any]],
+    later_analyses: List[Dict[str, Any]],
+    max_other_completed: int,
+    login_streak: int,
+    step_execution_streak: int,
+    prior_studies_rows: List[Any],
+) -> str:
+    """Choose a non-repetitive diagnostic angle grounded in this mission's distinct evidence."""
+    if focus_payload.get("all_steps_done"):
+        return "milestone_verify"
+
+    done_count = int(focus_payload.get("completed_count") or 0)
+    has_own_reflections = bool(target_summary and target_summary.get("reflections"))
+    has_own_notes = bool(target_summary and target_summary.get("roadmap_notes"))
+
+    eligible: List[str] = []
+    if done_count > 0 and done_count >= max_other_completed and (earlier_analyses or later_analyses):
+        eligible.append("progress_leader_push")
+    if has_own_reflections or has_own_notes:
+        eligible.append("own_reflection_breakthrough")
+    if related_analyses:
+        eligible.append("related_mission_bridge")
+    if later_analyses and done_count <= 1:
+        eligible.append("superseded_unfinished_plan")
+    if login_streak >= 3 and step_execution_streak == 0:
+        eligible.append("streak_vs_execution_gap")
+    eligible.append("bottleneck_and_stop_guard")
+
+    used_angles = set()
+    for ps in prior_studies_rows:
+        snap = coerce_dict(getattr(ps, "dossier_snapshot", None))
+        used = snap.get("focus_angle")
+        if used:
+            used_angles.add(str(used))
+
+    for candidate in eligible:
+        if candidate not in used_angles:
+            return candidate
+
+    target_id = int(focus_payload.get("analysis_id") or 0)
+    return eligible[target_id % len(eligible)]
+
+
 def build_founder_dossier(
     db: Session,
     user: User,
@@ -402,6 +492,7 @@ def build_founder_dossier(
             "analysis_id": analysis.id,
             "is_current": analysis.id == target_analysis.id,
             "created_at": created_dt.strftime("%Y-%m-%d") if created_dt else None,
+            "_sort_ts": created_dt.timestamp() if created_dt else 0.0,
             "business_goal": (analysis.business_goal or "")[:220],
             "primary_bottleneck": bottleneck_title[:160],
             "strategic_priority": (analysis.strategic_priority or "")[:160],
@@ -556,6 +647,124 @@ def build_founder_dossier(
         focus_payload.get("hours_overdue", 0.0),
     )
 
+    target_summary = next((h for h in history_summaries if h["is_current"]), None)
+    target_sort_key = (
+        float(target_summary.get("_sort_ts", 0.0)) if target_summary else 0.0,
+        target_analysis.id,
+    )
+    chrono_all = sorted(
+        history_summaries,
+        key=lambda h: (float(h.get("_sort_ts", 0.0)), h["analysis_id"]),
+    )
+    sequence_number = next(
+        (idx for idx, h in enumerate(chrono_all, 1) if h["is_current"]),
+        1,
+    )
+    days_since_created = 0
+    target_created_dt = _parse_iso_dt(getattr(target_analysis, "created_at", None))
+    if target_created_dt:
+        days_since_created = max(0, (now - target_created_dt).days)
+
+    earlier_analyses: List[Dict[str, Any]] = []
+    later_analyses: List[Dict[str, Any]] = []
+    target_tokens = _extract_domain_tokens(
+        focus_payload.get("business_goal", ""),
+        focus_payload.get("bottleneck_title", ""),
+        focus_payload.get("strategic_priority", ""),
+        focus_payload.get("what_to_stop", ""),
+    )
+    related_scored: List[Tuple[int, List[str], Dict[str, Any]]] = []
+    other_completed_counts: List[int] = []
+
+    for h in history_summaries:
+        clean_h = {k: v for k, v in h.items() if k != "_sort_ts"}
+        if h["is_current"]:
+            continue
+        other_completed_counts.append(int(h.get("completed_steps") or 0))
+        h_sort_key = (float(h.get("_sort_ts", 0.0)), h["analysis_id"])
+        if h_sort_key < target_sort_key:
+            earlier_analyses.append(clean_h)
+        else:
+            later_analyses.append(clean_h)
+
+        peer_tokens = _extract_domain_tokens(
+            h.get("business_goal", ""),
+            h.get("primary_bottleneck", ""),
+            h.get("strategic_priority", ""),
+            h.get("what_to_stop", ""),
+        )
+        overlap = sorted(target_tokens & peer_tokens)
+        if overlap:
+            related_scored.append((len(overlap), overlap, clean_h))
+
+    related_scored.sort(key=lambda item: (-item[0], -item[2]["completed_steps"], -item[2]["analysis_id"]))
+    related_analyses = [
+        {
+            "analysis_id": item[2]["analysis_id"],
+            "created_at": item[2]["created_at"],
+            "shared_themes": item[1][:5],
+            "business_goal": item[2]["business_goal"],
+            "primary_bottleneck": item[2]["primary_bottleneck"],
+            "completed_steps": item[2]["completed_steps"],
+            "total_steps": item[2]["total_steps"],
+            "stopped_at_step": item[2]["stopped_at_step"],
+            "reflections": item[2]["reflections"][:2],
+        }
+        for item in related_scored[:2]
+    ]
+
+    max_other_completed = max(other_completed_counts, default=0)
+    this_completed = int(focus_payload.get("completed_count") or 0)
+    is_deepest_progress = this_completed > 0 and this_completed >= max_other_completed and len(other_completed_counts) > 0
+
+    focus_angle = _select_focus_angle(
+        target_summary=target_summary,
+        focus_payload=focus_payload,
+        related_analyses=related_analyses,
+        earlier_analyses=earlier_analyses,
+        later_analyses=later_analyses,
+        max_other_completed=max_other_completed,
+        login_streak=login_streak,
+        step_execution_streak=step_execution_streak,
+        prior_studies_rows=prior_studies_rows,
+    )
+
+    clean_history_summaries = [{k: v for k, v in h.items() if k != "_sort_ts"} for h in history_summaries]
+    this_mission_vs_others = {
+        "recommended_focus_angle": focus_angle,
+        "angle_guidance": _ANGLE_GUIDANCE.get(focus_angle, ""),
+        "chronology": {
+            "sequence_number": sequence_number,
+            "total_analyses": len(clean_history_summaries),
+            "days_since_created": days_since_created,
+            "earlier_count": len(earlier_analyses),
+            "later_count": len(later_analyses),
+        },
+        "progress_contrast": {
+            "this_completed_steps": this_completed,
+            "this_total_steps": int(focus_payload.get("total_steps") or 0),
+            "max_completed_in_other_analyses": max_other_completed,
+            "is_deepest_progress": is_deepest_progress,
+        },
+        "related_analyses": related_analyses,
+        "earlier_analyses": earlier_analyses[:4],
+        "later_analyses": later_analyses[:4],
+    }
+
+    target_fp = next((fp for fp in fingerprints if fp["id"] == target_analysis.id), {})
+    target_state_input = {
+        "prompt_version": VOO_STUDY_PROMPT_VERSION,
+        "user_id": user.id,
+        "target_analysis_id": target_analysis.id,
+        "active_day": focus_payload.get("active_day", 1),
+        "all_steps_done": focus_payload.get("all_steps_done", False),
+        "overdue_bucket": overdue_bucket,
+        "target_fp": target_fp,
+    }
+    target_state_sig = hashlib.sha256(
+        json.dumps(target_state_input, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
     hash_input = {
         "prompt_version": VOO_STUDY_PROMPT_VERSION,
         "user_id": user.id,
@@ -574,8 +783,10 @@ def build_founder_dossier(
 
     return {
         "evidence_hash": evidence_hash,
+        "target_state_sig": target_state_sig,
         "focus": focus_payload,
-        "history": history_summaries[:8],
+        "history": clean_history_summaries[:8],
+        "this_mission_vs_others": this_mission_vs_others,
         "prior_ai_observations": prior_ai_observations,
         "patterns": {
             "total_analyses": len(analyses),
@@ -614,7 +825,7 @@ def _format_user_prompt(dossier: Dict[str, Any]) -> str:
     focus = dossier["focus"]
     patterns = dossier["patterns"]
     telemetry = dossier["telemetry"]
-    prior_histories = [h for h in dossier["history"] if not h["is_current"]][:6]
+    vs_others = dossier.get("this_mission_vs_others", {})
     current_history = next((h for h in dossier["history"] if h["is_current"]), None)
 
     compact_payload = {
@@ -639,13 +850,29 @@ def _format_user_prompt(dossier: Dict[str, Any]) -> str:
             "reflections_this_mission": current_history.get("reflections", []) if current_history else [],
             "roadmap_notes_this_mission": current_history.get("roadmap_notes", []) if current_history else [],
         },
-        "cross_analysis_summary": patterns,
-        "previous_analyses": prior_histories,
-        "previous_mission_ai_observations": dossier.get("prior_ai_observations", []),
+        "this_mission_vs_others": vs_others,
+        "cross_analysis_summary": {
+            "total_analyses": patterns.get("total_analyses"),
+            "unique_goal_count": patterns.get("unique_goal_count"),
+            "completed_missions": patterns.get("completed_missions"),
+            "total_steps_closed": patterns.get("total_steps_closed"),
+            "total_reflections": patterns.get("total_reflections"),
+            "recurring_bottlenecks": patterns.get("recurring_bottlenecks"),
+            "most_common_other_stop_day": patterns.get("most_common_other_stop_day"),
+            "latest_reflection": patterns.get("latest_reflection"),
+        },
+        "prior_insights_already_shown": [
+            {
+                "analysis_id": obs.get("analysis_id"),
+                "insight": obs.get("insight"),
+            }
+            for obs in dossier.get("prior_ai_observations", [])
+            if obs.get("insight")
+        ],
         "user_telemetry": telemetry,
     }
     return (
-        "Analyze this founder's longitudinal Lavoo dossier and return ONE catchy Voo Insight paragraph JSON:\n\n"
+        "Analyze THIS mission in context of the founder's other Lavoo analyses and return ONE distinct, catchy Voo Insight JSON:\n\n"
         + json.dumps(compact_payload, ensure_ascii=False, indent=2)
     )
 
@@ -689,12 +916,18 @@ def _validate_and_clean_study(parsed: Optional[dict]) -> Optional[Dict[str, Any]
 def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
     """
     Generate a concise, catchy, non-generic single-paragraph fallback from the
-    user's real dossier whenever the LLM provider is unavailable. Never produces
-    identical boilerplate across different goals, bottlenecks, or histories.
+    user's real dossier whenever the LLM provider is unavailable. Tailors the
+    diagnosis to `this_mission_vs_others` so different analyses never receive
+    identical boilerplate.
     """
     focus = dossier["focus"]
     patterns = dossier["patterns"]
     telemetry = dossier["telemetry"]
+    vs_others = dossier.get("this_mission_vs_others", {})
+    focus_angle = vs_others.get("recommended_focus_angle", "")
+    progress_contrast = vs_others.get("progress_contrast", {})
+    related = vs_others.get("related_analyses", [])
+    chronology = vs_others.get("chronology", {})
 
     goal = focus.get("business_goal") or "your current business goal"
     short_goal = goal[:60].rstrip(" .")
@@ -702,7 +935,6 @@ def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
     day_num = focus.get("active_day", 1)
     short_step = (focus.get("active_step_text") or "").strip()[:80].rstrip(" .")
     total_analyses = patterns.get("total_analyses", 1)
-    unique_goals = patterns.get("unique_goal_count", 1)
     total_closed = patterns.get("total_steps_closed", 0)
     login_streak = telemetry.get("login_streak", 0)
     step_streak = telemetry.get("step_execution_streak", 0)
@@ -711,6 +943,7 @@ def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
     common_stop = patterns.get("most_common_other_stop_day")
     stop_count = patterns.get("most_common_other_stop_count", 0)
     latest_ref = patterns.get("latest_reflection")
+    step_cue = short_step or f"Step {day_num}"
 
     if focus.get("all_steps_done"):
         badge = "MISSION COMPLETE"
@@ -718,6 +951,31 @@ def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
         insight = _single_paragraph(
             f"All {focus.get('total_steps', 0)} steps for \"{short_goal}\" are closed against \"{bottleneck}\". "
             f"Verify real customer traction across your {total_analyses} Check-up{'s' if total_analyses != 1 else ''} before opening your next plan."
+        )
+    elif focus_angle == "progress_leader_push" and progress_contrast.get("this_completed_steps", 0) > 0:
+        badge = "MOMENTUM EDGE"
+        insight_type = "momentum"
+        done_here = progress_contrast.get("this_completed_steps", 0)
+        insight = _single_paragraph(
+            f"Closing {done_here} steps puts \"{short_goal}\" ahead of your other plans, and Step {day_num} targets \"{bottleneck}\" directly. "
+            f"Ship \"{step_cue}\" today to turn progress into proof."
+        )
+    elif focus_angle == "related_mission_bridge" and related:
+        badge = "SHARED PATTERN"
+        insight_type = "tactical"
+        peer = related[0]
+        peer_b = (peer.get("primary_bottleneck") or "a prior plan")[:45].rstrip(" .")
+        insight = _single_paragraph(
+            f"\"{short_goal}\" hits \"{bottleneck}\" alongside your related plan (\"{peer_b}\"). "
+            f"Use Step {day_num} ({step_cue}) today to validate payment or demand upfront."
+        )
+    elif focus_angle == "superseded_unfinished_plan" and chronology.get("later_count", 0) > 0:
+        badge = "UNFINISHED THREAD"
+        insight_type = "stalled"
+        later_count = chronology.get("later_count", 0)
+        insight = _single_paragraph(
+            f"You launched {later_count} newer Check-up{'s' if later_count != 1 else ''} after \"{short_goal}\" while \"{bottleneck}\" remained open at Step {day_num}. "
+            f"Close \"{step_cue}\" today before branching further."
         )
     elif is_overdue:
         badge = "EXECUTION STUDY"
@@ -728,7 +986,6 @@ def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
             if login_streak > step_streak and login_streak >= 2
             else ""
         )
-        step_cue = short_step or f"Step {day_num}"
         if common_stop and stop_count >= 1:
             insight = _single_paragraph(
                 f"You paused around Step {common_stop} in prior runs{streak_gap}, and \"{short_goal}\" ({bottleneck}) is now {overdue_tag}. "
@@ -742,7 +999,6 @@ def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
     elif latest_ref:
         badge = "REFLECTION SIGNAL"
         insight_type = "tactical"
-        step_cue = short_step or f"Step {day_num}"
         insight = _single_paragraph(
             f"Your Step {latest_ref['day']} note (\"{latest_ref['text'][:65]}\") points straight at \"{bottleneck}\". "
             f"Turn Step {day_num} ({step_cue}) into a live test of that fix today."
@@ -750,17 +1006,15 @@ def build_personalized_fallback(dossier: Dict[str, Any]) -> Dict[str, Any]:
     elif total_analyses > 1 and total_closed == 0 and login_streak >= 2:
         badge = "FOCUS CHECK"
         insight_type = "stalled"
-        step_cue = short_step or f"Step {day_num}"
         insight = _single_paragraph(
-            f"{total_analyses} Check-ups across {unique_goals} goal{'s' if unique_goals != 1 else ''} and a {login_streak}-day login streak show consistency, yet zero steps have closed on \"{bottleneck}\". "
+            f"{total_analyses} Check-ups and a {login_streak}-day login streak show consistency, yet \"{bottleneck}\" remains untested on \"{short_goal}\". "
             f"Finish Step {day_num} ({step_cue}) today to break the planning loop."
         )
     else:
         badge = "EXECUTION STUDY"
         insight_type = "momentum" if step_streak >= 2 else "tactical"
-        step_cue = short_step or f"Step {day_num}"
         insight = _single_paragraph(
-            f"Across {total_analyses} Check-up{'s' if total_analyses != 1 else ''}, \"{bottleneck}\" is the real lever for \"{short_goal}\". "
+            f"On \"{short_goal}\", \"{bottleneck}\" is the core constraint blocking traction. "
             f"Use Step {day_num} ({step_cue}) today to pull back one concrete external proof."
         )
 
@@ -809,6 +1063,92 @@ def _format_study_response(
     }
 
 
+def _schedule_background_refresh(
+    background_tasks: Any,
+    user_id: int,
+    analysis_id: int,
+    day_num: int,
+    is_overdue: Optional[bool],
+    hours_overdue: Optional[float],
+) -> None:
+    """Queue a deduplicated background regeneration when only ambient telemetry drifted."""
+    task_key = (user_id, analysis_id, day_num)
+    with _INFLIGHT_LOCK:
+        if task_key in _INFLIGHT_STUDY_KEYS:
+            return
+        _INFLIGHT_STUDY_KEYS.add(task_key)
+    try:
+        background_tasks.add_task(
+            refresh_voo_study_background,
+            user_id=user_id,
+            analysis_id=analysis_id,
+            day_num=day_num,
+            is_overdue=is_overdue,
+            hours_overdue=hours_overdue,
+        )
+    except Exception:
+        with _INFLIGHT_LOCK:
+            _INFLIGHT_STUDY_KEYS.discard(task_key)
+        raise
+
+
+def refresh_voo_study_background(
+    user_id: int,
+    analysis_id: int,
+    day_num: Optional[int] = None,
+    is_overdue: Optional[bool] = None,
+    hours_overdue: Optional[float] = None,
+) -> None:
+    """BackgroundTask: refresh an outdated or newly created VooMissionStudy without blocking UI."""
+    from database.pg_connections import SessionLocal
+
+    task_key = (user_id, analysis_id, day_num or 1)
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == user_id).first()
+        analysis = (
+            db.query(BusinessAnalysis)
+            .filter(BusinessAnalysis.id == analysis_id, BusinessAnalysis.user_id == user_id)
+            .first()
+        )
+        if not user or not analysis:
+            return
+        get_or_generate_voo_study(
+            db=db,
+            user=user,
+            analysis=analysis,
+            day_num=day_num,
+            is_overdue=is_overdue,
+            hours_overdue=hours_overdue,
+            force_refresh=False,
+            background_tasks=None,
+        )
+    except Exception as exc:
+        logger.warning(
+            "[VooStudy] Background refresh failed for user=%s analysis=%s: %s",
+            user_id,
+            analysis_id,
+            exc,
+        )
+    finally:
+        with _INFLIGHT_LOCK:
+            _INFLIGHT_STUDY_KEYS.discard(task_key)
+        db.close()
+
+
+def prewarm_voo_study_background(user_id: int, analysis_id: Optional[int]) -> None:
+    """BackgroundTask: pre-generate initial Step 1 VooMissionStudy right after Check-up creation."""
+    if not analysis_id:
+        return
+    refresh_voo_study_background(
+        user_id=user_id,
+        analysis_id=int(analysis_id),
+        day_num=1,
+        is_overdue=False,
+        hours_overdue=0.0,
+    )
+
+
 def get_or_generate_voo_study(
     db: Session,
     user: User,
@@ -817,6 +1157,7 @@ def get_or_generate_voo_study(
     is_overdue: Optional[bool] = None,
     hours_overdue: Optional[float] = None,
     force_refresh: bool = False,
+    background_tasks: Any = None,
 ) -> Dict[str, Any]:
     """
     Retrieve a fresh Voo longitudinal study for (user, analysis, step_day) or
@@ -833,6 +1174,8 @@ def get_or_generate_voo_study(
     )
     resolved_day = int(dossier["focus"].get("active_day", 1) or 1)
     evidence_hash = dossier["evidence_hash"]
+    target_state_sig = dossier.get("target_state_sig")
+    focus_angle = dossier.get("this_mission_vs_others", {}).get("recommended_focus_angle")
 
     existing = (
         db.query(VooMissionStudy)
@@ -845,13 +1188,24 @@ def get_or_generate_voo_study(
         .first()
     )
 
-    if (
-        not force_refresh
-        and existing
-        and existing.evidence_hash == evidence_hash
-        and existing.source == "ai"
-    ):
-        return _format_study_response(existing, dossier, cached=True)
+    if not force_refresh and existing and existing.source == "ai":
+        if existing.evidence_hash == evidence_hash:
+            return _format_study_response(existing, dossier, cached=True)
+        prev_snapshot = coerce_dict(getattr(existing, "dossier_snapshot", None), "dossier_snapshot")
+        if (
+            background_tasks is not None
+            and prev_snapshot.get("prompt_version") == VOO_STUDY_PROMPT_VERSION
+            and prev_snapshot.get("target_state_sig") == target_state_sig
+        ):
+            _schedule_background_refresh(
+                background_tasks=background_tasks,
+                user_id=user.id,
+                analysis_id=analysis.id,
+                day_num=resolved_day,
+                is_overdue=dossier["focus"].get("is_overdue"),
+                hours_overdue=dossier["focus"].get("hours_overdue"),
+            )
+            return _format_study_response(existing, dossier, cached=True)
 
     user_prompt = _format_user_prompt(dossier)
     raw_content, model_used = call_voo_llm(
@@ -866,15 +1220,17 @@ def get_or_generate_voo_study(
     parsed = _validate_and_clean_study(parse_json_object(raw_content or ""))
     source = "ai"
     if not parsed:
-        # If an AI study already exists for this exact snapshot and refresh failed,
-        # prefer the earlier AI study over overwriting it with a fallback.
-        if existing and existing.source == "ai" and existing.evidence_hash == evidence_hash:
+        # Prefer an existing AI study over overwriting it with a fallback.
+        if existing and existing.source == "ai":
             return _format_study_response(existing, dossier, cached=True)
         parsed = build_personalized_fallback(dossier)
         source = "fallback"
         model_used = None
 
     snapshot = {
+        "prompt_version": VOO_STUDY_PROMPT_VERSION,
+        "target_state_sig": target_state_sig,
+        "focus_angle": focus_angle,
         "patterns": dossier["patterns"],
         "telemetry": dossier["telemetry"],
         "active_day": resolved_day,

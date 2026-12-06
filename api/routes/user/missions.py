@@ -7,7 +7,7 @@ import logging
 from typing import List, Optional
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 import json
@@ -612,6 +612,7 @@ def get_mission_voo_insight(
     is_overdue: Optional[bool] = Query(default=None),
     hours_overdue: Optional[float] = Query(default=None, ge=0.0),
     force: bool = Query(default=False),
+    background_tasks: BackgroundTasks = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -634,6 +635,7 @@ def get_mission_voo_insight(
             is_overdue=is_overdue,
             hours_overdue=hours_overdue,
             force_refresh=force,
+            background_tasks=background_tasks,
         )
         return {"success": True, "data": study}
     except HTTPException:

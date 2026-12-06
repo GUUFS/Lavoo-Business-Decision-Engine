@@ -664,6 +664,12 @@ async def analyze_business_goal(
         # Tools the analysis suggested that the catalog doesn't have: look
         # them up and add them (decision_engine/tool_discovery.py).
         background_tasks.add_task(discover_tools_for_analysis, result["data"].get("analysis_id"), result["data"])
+        from decision_engine.voo_study import prewarm_voo_study_background
+        background_tasks.add_task(
+            prewarm_voo_study_background,
+            user_id=user_id,
+            analysis_id=result["data"].get("analysis_id"),
+        )
 
         confirm_checkup(db, checkup, result["data"].get("analysis_id"))
         # The micromodel's decision for this checkup -> the diagnosis it led to.
@@ -1119,6 +1125,12 @@ async def analyze_business_goal_stream(
             # Tools the analysis suggested that the catalog doesn't have
             # (decision_engine/tool_discovery.py).
             background_tasks.add_task(discover_tools_for_analysis, result["data"].get("analysis_id"), result["data"])
+            from decision_engine.voo_study import prewarm_voo_study_background
+            background_tasks.add_task(
+                prewarm_voo_study_background,
+                user_id=user_id,
+                analysis_id=result["data"].get("analysis_id"),
+            )
             await delete_cached(f"analyses:user:{user_id}:limit:*")
             confirm_checkup(db, checkup, result["data"].get("analysis_id"))
             # The micromodel's decision for this checkup -> the diagnosis it led to.

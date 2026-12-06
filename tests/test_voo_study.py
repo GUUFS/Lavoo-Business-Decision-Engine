@@ -379,3 +379,150 @@ def test_voo_study_llm_persistence_caching_and_refresh_api():
             assert exc_info.value.status_code == 404
     finally:
         db.close()
+
+
+def test_cross_analysis_specificity_focus_angle_rotation_and_stale_while_revalidate():
+    from fastapi import BackgroundTasks
+    from decision_engine.voo_study import prewarm_voo_study_background
+
+    session_factory = _make_memory_session_factory()
+    db = session_factory()
+    try:
+        founder = _create_user(db, "multi@example.com", "Multi Founder", login_streak=5)
+
+        optometry = _create_analysis(
+            db,
+            founder.id,
+            goal="Validate Itoo eye care platform with optometry clinics",
+            bottleneck_title="No Pre-Traction Validation Before Fundraising",
+            step_1_text="Call or email the practice manager at 10 independent optometry clinics",
+            step_2_text="Create a one-page summary slide of 20 scan results",
+            completed_steps=[],
+            reflections={1: "Two clinics asked for accuracy benchmarks first"},
+            created_days_ago=14,
+        )
+        ice_cream = _create_analysis(
+            db,
+            founder.id,
+            goal="Accept bulk ice cream orders cleanly from Instagram buyers",
+            bottleneck_title="No Clear Pre-Order Bulk Payment Capture",
+            step_1_text="Create a Google Form titled Bulk Order Request on Instagram",
+            step_2_text="Add 24-hour auto-reply confirmation with pricing",
+            completed_steps=[],
+            created_days_ago=10,
+        )
+        software = _create_analysis(
+            db,
+            founder.id,
+            goal="Land monthly retainer software development clients",
+            bottleneck_title="Generic Cold Outreach Without Case Proof",
+            step_1_text="List 10 target startups with recent funding triggers",
+            step_2_text="Paste completed client project screenshot into Case Study doc",
+            completed_steps=[1],
+            created_days_ago=6,
+        )
+        baking = _create_analysis(
+            db,
+            founder.id,
+            goal="Standardize baking pre-order quantities and payment collection",
+            bottleneck_title="Missing Pre-Order Payment Cutoff and Package Count",
+            step_1_text="Define exact rule when a baking pre-order is considered paid",
+            step_2_text="Add a daily 6pm reminder to check pre-order transfers",
+            completed_steps=[],
+            created_days_ago=1,
+        )
+
+        # Verify distinct chronology, deepest progress highlight, and thematic sibling matching
+        d_software = build_founder_dossier(db, founder, software, day_num=2)
+        assert d_software["this_mission_vs_others"]["progress_contrast"]["is_deepest_progress"] is True
+        assert d_software["this_mission_vs_others"]["recommended_focus_angle"] == "progress_leader_push"
+
+        d_baking = build_founder_dossier(db, founder, baking, day_num=1)
+        related_ids = [r["analysis_id"] for r in d_baking["this_mission_vs_others"]["related_analyses"]]
+        assert ice_cream.id in related_ids
+        assert d_baking["this_mission_vs_others"]["chronology"]["earlier_count"] == 3
+        assert d_baking["this_mission_vs_others"]["chronology"]["later_count"] == 0
+
+        d_ice = build_founder_dossier(db, founder, ice_cream, day_num=1)
+        assert d_ice["this_mission_vs_others"]["chronology"]["later_count"] == 2
+
+        # Generate across all 4 missions and ensure focus_angle rotates + anti-repetition prompt includes prior insights
+        prompts_by_id = {}
+        call_count = {"n": 0}
+
+        def multi_llm(system_prompt, user_prompt, **kwargs):
+            call_count["n"] += 1
+            payload_json = json.loads(user_prompt.split("\n\n", 1)[1])
+            aid = payload_json["current_mission"]["analysis_id"]
+            angle = payload_json["this_mission_vs_others"]["recommended_focus_angle"]
+            prompts_by_id[aid] = payload_json
+            return (
+                json.dumps({
+                    "type": "tactical",
+                    "insight": f"Mission {aid} ({angle}) spotlight on step action today cleanly without boilerplate.",
+                }),
+                "grok-4.3",
+            )
+
+        with patch("decision_engine.voo_study.call_voo_llm", side_effect=multi_llm), patch(
+            "database.pg_connections.SessionLocal", session_factory
+        ):
+            missions_routes.get_mission_voo_insight(
+                analysis_id=software.id, day=2, is_overdue=False, hours_overdue=0.0, force=False, db=db, current_user=founder
+            )
+            missions_routes.get_mission_voo_insight(
+                analysis_id=baking.id, day=1, is_overdue=False, hours_overdue=0.0, force=False, db=db, current_user=founder
+            )
+            missions_routes.get_mission_voo_insight(
+                analysis_id=ice_cream.id, day=1, is_overdue=False, hours_overdue=0.0, force=False, db=db, current_user=founder
+            )
+            missions_routes.get_mission_voo_insight(
+                analysis_id=optometry.id, day=1, is_overdue=False, hours_overdue=0.0, force=False, db=db, current_user=founder
+            )
+
+            assert len({prompts_by_id[aid]["this_mission_vs_others"]["recommended_focus_angle"] for aid in prompts_by_id}) >= 3
+            assert len(prompts_by_id[optometry.id]["prior_insights_already_shown"]) >= 3
+
+            # Ambient login_streak tick on software mission should serve cached AI immediately + schedule BackgroundTask
+            founder.login_streak = 6
+            db.commit()
+            calls_before_bg = call_count["n"]
+            bg = BackgroundTasks()
+            res_swr = missions_routes.get_mission_voo_insight(
+                analysis_id=software.id,
+                day=2,
+                is_overdue=False,
+                hours_overdue=0.0,
+                force=False,
+                background_tasks=bg,
+                db=db,
+                current_user=founder,
+            )
+            assert res_swr["data"]["cached"] is True
+            assert call_count["n"] == calls_before_bg
+            assert len(bg.tasks) == 1
+
+            # Verify prewarm helper runs cleanly against session_factory and persists AI study on a new analysis
+            new_analysis = _create_analysis(
+                db,
+                founder.id,
+                goal="Sell B2B payroll compliance audits to clinics",
+                bottleneck_title="No proof of compliance fines avoided",
+                step_1_text="Audit 3 clinics for free to gather testimonials",
+                step_2_text="Email 10 clinic directors with audit sample",
+                completed_steps=[],
+                created_days_ago=0,
+            )
+            prewarm_voo_study_background(founder.id, new_analysis.id)
+            prewarmed = (
+                db.query(VooMissionStudy)
+                .filter(
+                    VooMissionStudy.user_id == founder.id,
+                    VooMissionStudy.analysis_id == new_analysis.id,
+                )
+                .first()
+            )
+            assert prewarmed is not None
+            assert prewarmed.source == "ai"
+    finally:
+        db.close()
