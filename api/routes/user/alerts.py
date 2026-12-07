@@ -188,7 +188,7 @@ async def get_alerts(
 
 
 @router.get("/alerts/unread-count")
-async def get_unread_alerts_count(
+def get_unread_alerts_count(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
@@ -216,7 +216,7 @@ async def get_unread_alerts_count(
 
 
 @router.get("/alerts/paginated")
-async def get_alerts_paginated(
+def get_alerts_paginated(
     page: int = 1,
     limit: int = 7,
     category: Optional[str] = None,
@@ -638,7 +638,7 @@ class MarkPageReadRequest(BaseModel):
     alert_ids: List[int]
 
 @router.post("/alerts/mark-page-read")
-async def mark_page_alerts_read(
+def mark_page_alerts_read(
     body: MarkPageReadRequest,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -733,7 +733,7 @@ async def mark_all_alerts_read(
 
 
 @router.post("/alerts/admin/backfill-viewed")
-async def backfill_viewed_alerts(
+def backfill_viewed_alerts(
     db: Session = Depends(get_db),
     _admin=Depends(get_admin_user),
 ):

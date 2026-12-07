@@ -39,7 +39,7 @@ class ResetPasswordRequest(BaseModel):
 
 
 @router.post("/forgot-password", status_code=status.HTTP_200_OK)
-async def forgot_password(
+def forgot_password(
     request: ForgotPasswordRequest,
     db: Session = Depends(get_db)
 ):
@@ -99,7 +99,7 @@ async def forgot_password(
 
 
 @router.post("/reset-password/{token}", status_code=status.HTTP_200_OK)
-async def reset_password(
+def reset_password(
     token: str,
     request: ResetPasswordRequest,
     db: Session = Depends(get_db)

@@ -31,6 +31,7 @@ LIMITS (each checkup is a real AI run, so ad clicks cost money)
 import hashlib
 import logging
 import os
+import re
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
@@ -89,11 +90,38 @@ def check_limits(db: Session, visitor_id: str | None, ip_hash: str | None, now: 
         raise _refuse("guest_ip_limit", "Too many free check-ups from this network today. Sign up to continue.")
 
 
+# A line the page's "+" buttons add, like "What is working: " (a label and
+# a colon, nothing after it), and the stage line the page adds at the end.
+_EMPTY_LABEL = re.compile(r"^[^:\n]{2,60}:\s*$")
+_STAGE_LINE = "Where I am:"
+# Fewest words of their own (labels and the stage line not counted).
+MIN_OWN_WORDS = 5
+
+
+def own_words(goal: str) -> str:
+    """What the visitor actually wrote: the empty "+" labels and the stage
+    line taken out."""
+    lines = [line for line in goal.splitlines()
+             if not _EMPTY_LABEL.match(line.strip()) and not line.strip().startswith(_STAGE_LINE)]
+    return "\n".join(lines).strip()
+
+
 def clean_goal(text: str | None) -> str:
-    """The visitor's problem, trimmed; HTTP 400 if too short or too long."""
+    """
+    The visitor's problem, trimmed, with empty "+" labels removed
+    ("What is working: " with nothing after it). HTTP 400 if too short or
+    too long.
+
+    No check-up runs on labels alone (UX review, 5 December 2026: one ran
+    with "What is working:" left blank): at least MIN_OWN_WORDS words of
+    their own are needed. The page checks this first, with a clearer hint.
+    """
     goal = (text or "").strip()
-    if len(goal) < MIN_GOAL_CHARS:
-        raise HTTPException(status_code=400, detail="Tell us a bit more about your business problem.")
+    # 1. Their own words, without the empty labels and the stage line.
+    if len(goal) < MIN_GOAL_CHARS or len(own_words(goal).split()) < MIN_OWN_WORDS:
+        raise HTTPException(status_code=400, detail="Tell us about your business in your own words first: what you sell, who buys it, and what is going on.")
+    # 2. The empty labels are dropped from what the check-up reads.
+    goal = "\n".join(line for line in goal.splitlines() if not _EMPTY_LABEL.match(line.strip())).strip()
     if len(goal) > MAX_GOAL_CHARS:
         raise HTTPException(status_code=400, detail=f"Please keep it under {MAX_GOAL_CHARS} characters.")
     return goal
@@ -222,8 +250,8 @@ def teaser(analysis: BusinessAnalysis) -> dict:
     """What the visitor sees before signing up, laid out like the result page.
 
     Shown in full: the Primary Problem and the Secondary Problems.
-    Shown as titles only: each action of the Ranked Action Plan.
-    Not sent at all: the actions' content, the Main Priority, what to stop
+    Shown as its title and first step: each action of the Ranked Action Plan.
+    Not sent at all: the actions' other steps and reasons, the Main Priority, what to stop
     doing and the Missions. Only that they exist, so nothing hidden can be
     read with the browser's developer tools.
 
@@ -257,11 +285,20 @@ def teaser_from_data(data: dict) -> dict:
         secondary = []
     if not isinstance(plans, list):
         plans = []
-    # 2. The Ranked Action Plan: titles only.
-    titles = []
+    # 2. The Ranked Action Plan: each title, and its first step (the owner's
+    #    decision, 7 December 2026: "the first part of each action plan
+    #    should be visible"). The other steps and the reasons stay hidden.
+    titles, previews = [], []
     for index, plan in enumerate(plans):
         plan = plan if isinstance(plan, dict) else {}
-        titles.append(plan.get("title") or plan.get("action_title") or f"Action {index + 1}")
+        title = plan.get("title") or plan.get("action_title") or f"Action {index + 1}"
+        steps = plan.get("what_to_do") or []
+        first = steps[0] if isinstance(steps, list) and steps else ""
+        if isinstance(first, dict):
+            first = first.get("step") or first.get("text") or first.get("action") or ""
+        titles.append(title)
+        previews.append({"title": title, "first_step": str(first or "").strip(),
+                         "hidden_steps": max(len(steps) - 1, 0) if isinstance(steps, list) else 0})
     return {
         # 3. The Primary Problem, in full.
         "primary_problem": {
@@ -272,6 +309,9 @@ def teaser_from_data(data: dict) -> dict:
         # 4. The Secondary Problems, in full.
         "secondary_problems": [_secondary_problem(item, i) for i, item in enumerate(secondary)],
         "action_plan_titles": titles,
+        "action_plan_previews": previews,
+        # "Based on: what you told us and your page (...)."
+        "based_on": data.get("based_on") or "",
         # 5. Behind the sign-up card: only that they exist, and how many Missions.
         "locked": {
             "main_priority": bool((data.get("strategic_priority") or "").strip()),

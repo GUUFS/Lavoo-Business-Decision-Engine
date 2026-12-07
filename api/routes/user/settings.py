@@ -106,7 +106,7 @@ def get_or_create_settings(db: Session, user_id: int) -> UserSettings:
 # ===== API Endpoints =====
 
 @router.get("", response_model=UserSettingsResponse)
-async def get_settings(
+def get_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -133,7 +133,7 @@ async def get_settings(
 
 
 @router.put("")
-async def update_settings(
+def update_settings(
     request: UpdateSettingsRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -200,7 +200,7 @@ async def update_settings(
 
 
 @router.get("/notifications")
-async def get_notification_settings(
+def get_notification_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -223,7 +223,7 @@ async def get_notification_settings(
 
 
 @router.put("/notifications")
-async def update_notification_settings(
+def update_notification_settings(
     request: UpdateSettingsRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -260,7 +260,7 @@ async def update_notification_settings(
 
 
 @router.get("/push/public-key")
-async def get_push_public_key():
+def get_push_public_key():
     """Return the public VAPID key used by browsers to subscribe to Web Push."""
     public_key = os.getenv("VAPID_PUBLIC_KEY")
     if not public_key:
@@ -269,7 +269,7 @@ async def get_push_public_key():
 
 
 @router.post("/push/subscriptions")
-async def register_push_subscription(
+def register_push_subscription(
     request: PushSubscriptionRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -293,7 +293,7 @@ async def register_push_subscription(
 
 
 @router.delete("/push/subscriptions")
-async def unregister_push_subscription(
+def unregister_push_subscription(
     request: PushSubscriptionRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -309,7 +309,7 @@ async def unregister_push_subscription(
 
 
 @router.get("/privacy")
-async def get_privacy_settings(
+def get_privacy_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -330,7 +330,7 @@ async def get_privacy_settings(
 
 
 @router.put("/privacy")
-async def update_privacy_settings(
+def update_privacy_settings(
     request: UpdateSettingsRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -365,7 +365,7 @@ async def update_privacy_settings(
 
 
 @router.get("/display")
-async def get_display_settings(
+def get_display_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -386,7 +386,7 @@ async def get_display_settings(
 
 
 @router.put("/display")
-async def update_display_settings(
+def update_display_settings(
     request: UpdateSettingsRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -417,7 +417,7 @@ async def update_display_settings(
 
 
 @router.get("/decision-engine")
-async def get_decision_engine_settings(
+def get_decision_engine_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -438,7 +438,7 @@ async def get_decision_engine_settings(
 
 
 @router.put("/decision-engine")
-async def update_decision_engine_settings(
+def update_decision_engine_settings(
     request: UpdateSettingsRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -469,7 +469,7 @@ async def update_decision_engine_settings(
 
 
 @router.post("/reset")
-async def reset_settings(
+def reset_settings(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):

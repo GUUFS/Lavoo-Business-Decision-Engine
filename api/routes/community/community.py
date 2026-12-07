@@ -2107,7 +2107,7 @@ class SaveItemRequest(BaseModel):
 # ─── Stats ──────────────────────────────────────────────────────────────────
 
 @router.get("/stats")
-async def get_community_stats(
+def get_community_stats(
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
 ):
@@ -2167,7 +2167,7 @@ async def refresh_weekly_buildroom_insight(
 # ─── Channels ───────────────────────────────────────────────────────────────
 
 @router.get("/channels/my")
-async def get_my_channels(
+def get_my_channels(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -2182,7 +2182,7 @@ async def get_my_channels(
 
 
 @router.get("/channels/{channel_name}")
-async def get_channel_by_name(
+def get_channel_by_name(
     channel_name: str,
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
@@ -2195,7 +2195,7 @@ async def get_channel_by_name(
 
 
 @router.get("/channels")
-async def get_channels(
+def get_channels(
     category: Optional[str] = Query(None),
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
@@ -2216,7 +2216,7 @@ async def get_channels(
 
 
 @router.post("/channels/{channel_id}/join")
-async def join_channel(
+def join_channel(
     channel_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -2237,7 +2237,7 @@ async def join_channel(
 
 
 @router.post("/channels/{channel_id}/leave")
-async def leave_channel(
+def leave_channel(
     channel_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -2891,14 +2891,21 @@ async def get_discussions(
             for d in discussions
         ]
 
+        # The insight and reflection cards go on the first page only. Every
+        # page used to carry all of them (30 posts came with the same 47
+        # cards each time), so a second page repeated every card. The first
+        # page keeps them all: the Reflections tab and shared insight links
+        # look for them there.
+        first_page = offset == 0
+
         # Fast cached mission roadmap reflections
-        cached_reflections = _get_cached_mission_reflections(db)
+        cached_reflections = _get_cached_mission_reflections(db) if first_page else []
         if cached_reflections:
             result.extend(cached_reflections)
 
         # Interleave Geo-Weighted Builder Insights & Decision Engine Reflections into the discussion stream (4 Standard : 1 Insight : 4 Standard : 1 Reflection)
         try:
-            insight_cards = _get_geo_weighted_insights(db, geo_bucket)
+            insight_cards = _get_geo_weighted_insights(db, geo_bucket) if first_page else []
 
             std_posts = [p for p in result if p.get("type") != "mission_reflection"]
             ref_posts = sorted(
@@ -2997,7 +3004,7 @@ async def cron_process_pending_reflections(db: Session = Depends(get_db)):
 
 
 @router.get("/discussions/{discussion_id}")
-async def get_discussion(
+def get_discussion(
     discussion_id: int,
     background_tasks: BackgroundTasks,
     current_user: Optional[User] = Depends(get_current_user_optional),
@@ -3086,7 +3093,7 @@ async def get_discussion(
 
 
 @router.get("/discussions/{discussion_id}/takeaways")
-async def get_discussion_takeaways(
+def get_discussion_takeaways(
     discussion_id: int,
     background_tasks: BackgroundTasks,
     force: bool = False,
@@ -3966,7 +3973,7 @@ async def delete_reflection_endpoint(
 
 
 @router.post("/discussions/{discussion_id}/pin")
-async def pin_discussion(
+def pin_discussion(
     discussion_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -4048,7 +4055,7 @@ async def like_discussion(
 
 
 @router.post("/discussions/{discussion_id}/gift_chops")
-async def gift_chops_to_discussion(
+def gift_chops_to_discussion(
     discussion_id: int,
     body: GiftChopsRequest,
     current_user: User = Depends(get_current_user),
@@ -4335,7 +4342,7 @@ async def resolve_discussion(
 
 
 @router.post("/discussions/{discussion_id}/replies/{reply_id}/like")
-async def like_reply(
+def like_reply(
     discussion_id: int,
     reply_id: int,
     body: LikeReplyRequest,
@@ -4354,7 +4361,7 @@ async def like_reply(
 
 
 @router.post("/discussions/{discussion_id}/replies/{reply_id}/gift_chops")
-async def gift_chops_to_reply(
+def gift_chops_to_reply(
     discussion_id: int,
     reply_id: int,
     body: GiftChopsRequest,
@@ -4392,7 +4399,7 @@ async def gift_chops_to_reply(
 
 
 @router.delete("/discussions/{discussion_id}/replies/{reply_id}")
-async def delete_reply(
+def delete_reply(
     discussion_id: int,
     reply_id: int,
     current_user: User = Depends(get_current_user),
@@ -4414,7 +4421,7 @@ async def delete_reply(
 # ─── Events ──────────────────────────────────────────────────────────────────
 
 @router.get("/events/my")
-async def get_my_events(
+def get_my_events(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -4425,7 +4432,7 @@ async def get_my_events(
 
 
 @router.get("/events")
-async def get_events(
+def get_events(
     type: Optional[str] = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -4448,7 +4455,7 @@ async def get_events(
 
 
 @router.post("/events/{event_id}/register")
-async def register_event(
+def register_event(
     event_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -4472,7 +4479,7 @@ async def register_event(
 
 
 @router.post("/events/{event_id}/unregister")
-async def unregister_event(
+def unregister_event(
     event_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -4492,7 +4499,7 @@ async def unregister_event(
 # ─── User Activity, Profile, Leaderboard ────────────────────────────────────
 
 @router.get("/activity")
-async def get_my_activity(
+def get_my_activity(
     limit: int = Query(12, le=100),
     type_filter: Optional[str] = Query(None, alias="type"),
     current_user: User = Depends(get_current_user),
@@ -4668,7 +4675,7 @@ async def get_my_activity(
 
 
 @router.get("/profile")
-async def get_my_community_profile(
+def get_my_community_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -4707,7 +4714,7 @@ async def get_my_community_profile(
 
 
 @router.get("/leaderboard")
-async def get_leaderboard(
+def get_leaderboard(
     limit: int = Query(10, le=500),
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
@@ -4737,7 +4744,7 @@ async def get_leaderboard(
 # ─── Saved Items ─────────────────────────────────────────────────────────────
 
 @router.get("/saved")
-async def get_saved_items(
+def get_saved_items(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -4854,7 +4861,7 @@ async def unsave_item(
 
 
 @router.get("/users/{user_identifier}/profile")
-async def get_user_profile(
+def get_user_profile(
     user_identifier: str,
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
@@ -4960,7 +4967,7 @@ async def get_user_profile(
 
 
 @router.get("/users/search")
-async def search_community_users(
+def search_community_users(
     q: str = Query("", min_length=1),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)

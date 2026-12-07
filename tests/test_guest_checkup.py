@@ -13,6 +13,7 @@ and api/routes/public_checkup.py).
 
 The analyzer (LLM) is faked; everything else runs against real Postgres.
 """
+from tests.handler_call import run_handler
 import asyncio
 import itertools
 import json
@@ -139,7 +140,19 @@ def test_goal_must_be_a_sensible_length():
     assert short.value.status_code == 400
     with pytest.raises(HTTPException):
         guest_checkup.clean_goal("x" * 2001)
-    assert guest_checkup.clean_goal("  Grow my shop  ") == "Grow my shop"
+    assert guest_checkup.clean_goal("  I want to grow my shop  ") == "I want to grow my shop"
+
+
+def test_no_check_up_runs_on_labels_alone():
+    """UX review, 5 December 2026: a check-up ran with "What is working:" left blank."""
+    # 1. Only the "+" labels and the stage line: refused.
+    with pytest.raises(HTTPException) as empty:
+        guest_checkup.clean_goal("What is working: \nWhat I want next: \n\nWhere I am: I run a business and I want to grow it.")
+    assert empty.value.status_code == 400
+    # 2. Their own words with an empty label: the empty label is dropped.
+    goal = guest_checkup.clean_goal("I sell cakes in Lagos and sales are slow.\nWhat is working: \n\nWhere I am: I run a business.")
+    assert "What is working" not in goal
+    assert goal.startswith("I sell cakes in Lagos") and goal.endswith("Where I am: I run a business.")
 
 
 def test_the_ip_is_never_stored_as_is():
@@ -150,7 +163,7 @@ def test_the_ip_is_never_stored_as_is():
 
 # ── Teaser ──────────────────────────────────────────────────────────────────
 
-def test_teaser_shows_both_problems_and_only_the_plan_titles(db):
+def test_teaser_shows_both_problems_and_the_plan_titles_with_first_steps(db):
     _, analysis = finished_checkup(db, visitor="v-teaser")
     teaser = guest_checkup.teaser(analysis)
     # 1. The Primary Problem and the Secondary Problems, in full.
@@ -160,13 +173,14 @@ def test_teaser_shows_both_problems_and_only_the_plan_titles(db):
         {"number": "02", "title": "Prices", "description": "Too high for weekdays"},
         {"number": "03", "title": "Opening hours", "description": "Opening hours"},
     ]
-    # 2. The action plan: titles only (a missing title gets "Action N").
+    # 2. The action plan: titles (a missing title gets "Action N") and each first step.
     assert teaser["action_plan_titles"] == ["Post daily on Instagram", "Start a loyalty card", "Action 3"]
+    assert [p["first_step"] for p in teaser["action_plan_previews"]] == ["Film the ovens at 6am", "Print 200 cards", "Secret step"]
     # 3. Behind the card: only that they exist (a repeated roadmap task counts once).
     assert teaser["locked"] == {"main_priority": False, "stop_doing": True, "missions": 3}
     # 4. None of the hidden content is in it.
     sent = json.dumps(teaser)
-    for hidden in ("Film the ovens", "Secret step", "Stop paying for flyers", "Hand out cards", "Canva"):
+    for hidden in ("Stop paying for flyers", "Hand out cards", "Canva"):
         assert hidden not in sent
 
 
@@ -178,7 +192,7 @@ def test_teaser_reads_sections_saved_as_json_text(db):
         primary_bottleneck=json.dumps({"title": "No defined offer", "description": "No package",
                                        "consequence": "Lost revenue"}),
         secondary_constraints=json.dumps([{"title": "No portfolio", "description": "Nothing to show"}]),
-        action_plans=json.dumps([{"title": "Pick one niche", "what_to_do": ["Hidden step"]},
+        action_plans=json.dumps([{"title": "Pick one niche", "what_to_do": ["Shown step", "Hidden step"]},
                                  {"title": "Build one package"}]),
         strategic_priority="Hidden priority",
     )
@@ -189,6 +203,8 @@ def test_teaser_reads_sections_saved_as_json_text(db):
     assert [p["title"] for p in teaser["secondary_problems"]] == ["No portfolio"]
     assert teaser["action_plan_titles"] == ["Pick one niche", "Build one package"]
     assert teaser["locked"]["main_priority"] is True
+    # Only each plan's first step is shown; the second step and the priority are not sent.
+    assert teaser["action_plan_previews"][0]["first_step"] == "Shown step"
     assert "Hidden step" not in json.dumps(teaser) and "Hidden priority" not in json.dumps(teaser)
 
 
@@ -348,7 +364,7 @@ def test_stream_returns_only_the_token_and_teaser(db):
     assert name == "result" and set(data) == {"token", "teaser"}
     assert data["teaser"]["primary_problem"]["title"] == "Slow follow-up"
     assert data["teaser"]["action_plan_titles"] == ["Reply within an hour"]
-    assert "Hidden" not in json.dumps(data)
+    assert data["teaser"]["action_plan_previews"][0]["first_step"] == "Hidden"
     row = guest_checkup.find(db, data["token"])
     assert (row.status, row.utm_source) == ("completed", "facebook")
 
@@ -461,7 +477,7 @@ def test_funnel_counts_opened_and_engaged_visitors(db):
         AcquisitionEvent(event_id="c-1", event_name="ViewContent", visitor_id="v-a"),
     ])
     db.flush()
-    stages = asyncio.run(get_acquisition_funnel(days=1, current_user=None, db=db))["stages"]
+    stages = run_handler(get_acquisition_funnel(days=1, current_user=None, db=db))["stages"]
     assert stages["landing_page_opened"] >= 2
     assert stages["landing_page_engaged"] >= 1
 

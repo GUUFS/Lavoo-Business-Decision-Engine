@@ -217,6 +217,8 @@ def format_analysis_for_frontend(analysis: BusinessAnalysis) -> Dict[str, Any]:
         # Additional context
         "exclusions_note": analysis.exclusions_note,
         "motivational_quote": analysis.motivational_quote,
+        # "Based on: what you told us and your page (...)" (empty before Dec 2026)
+        "based_on": getattr(analysis, "based_on", None),
         # Recommendation mode (single tool vs automation stack)
         "recommendation_mode": analysis.recommendation_mode or "automation_stack",
         "single_tool_recommendation": single_tool_recommendation,
@@ -271,7 +273,7 @@ async def _enrich_stacks_background(
 # API ENDPOINTS
 # =========================================================================
 @router.post("/clarify")
-async def get_clarifying_questions(
+def get_clarifying_questions(
     request: ClarifyRequest,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -304,7 +306,7 @@ async def get_clarifying_questions(
 
 
 @router.get("/clarify/stats")
-async def get_clarity_stats(
+def get_clarity_stats(
     days: int = 30,
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -329,7 +331,7 @@ async def run_clarity_teacher_now(
 
 
 @router.get("/clarify/learning")
-async def get_clarity_learning(
+def get_clarity_learning(
     days: int = 7,
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -356,7 +358,7 @@ class VerdictRequest(BaseModel):
 
 
 @router.get("/clarify/exam")
-async def get_micromodel_exam(
+def get_micromodel_exam(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -367,7 +369,7 @@ async def get_micromodel_exam(
 
 
 @router.post("/clarify/exam")
-async def add_micromodel_exam_question(
+def add_micromodel_exam_question(
     body: ExamQuestionRequest,
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -384,7 +386,7 @@ async def add_micromodel_exam_question(
 
 
 @router.delete("/clarify/exam/{question_id}")
-async def remove_micromodel_exam_question(
+def remove_micromodel_exam_question(
     question_id: int,
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -397,7 +399,7 @@ async def remove_micromodel_exam_question(
 
 
 @router.post("/clarify/exam/starter")
-async def add_micromodel_starter_exam(
+def add_micromodel_starter_exam(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -408,7 +410,7 @@ async def add_micromodel_starter_exam(
 
 
 @router.post("/clarify/exam/run")
-async def run_micromodel_exam_now(
+def run_micromodel_exam_now(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -418,7 +420,7 @@ async def run_micromodel_exam_now(
 
 
 @router.get("/clarify/llm-answers-to-check")
-async def get_llm_answers_to_check(
+def get_llm_answers_to_check(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -429,7 +431,7 @@ async def get_llm_answers_to_check(
 
 
 @router.post("/clarify/llm-answers-to-check/{answer_id}")
-async def save_llm_answer_verdict(
+def save_llm_answer_verdict(
     answer_id: int,
     body: VerdictRequest,
     admin=Depends(admin_required),
@@ -444,7 +446,7 @@ async def save_llm_answer_verdict(
 
 
 @router.get("/clarify/history")
-async def get_clarity_history(
+def get_clarity_history(
     view: str = "all",
     limit: int = 25,
     offset: int = 0,
@@ -461,7 +463,7 @@ async def get_clarity_history(
 
 
 @router.get("/clarify/training-data")
-async def get_clarity_training_data(
+def get_clarity_training_data(
     dataset: str = "questions",
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -483,7 +485,7 @@ async def get_clarity_training_data(
 
 
 @router.get("/clarify/training-summary")
-async def get_clarity_training_summary(
+def get_clarity_training_summary(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -494,7 +496,7 @@ async def get_clarity_training_summary(
 
 
 @router.get("/tools/discoveries")
-async def get_tool_discoveries(
+def get_tool_discoveries(
     status: str = "all",
     limit: int = 50,
     offset: int = 0,
@@ -522,7 +524,7 @@ async def run_tool_discovery_now(
 
 
 @router.get("/clarify/activity")
-async def get_clarity_teacher_activity(
+def get_clarity_teacher_activity(
     runs: int = 20,
     calls: int = 50,
     admin=Depends(admin_required),
@@ -549,7 +551,7 @@ async def get_engine_health(
 
 
 @router.get("/checkups/allowance")
-async def get_checkup_allowance(
+def get_checkup_allowance(
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -626,8 +628,9 @@ async def analyze_business_goal(
                 logger.info(f"⚡ Returning existing analysis {recent.id} for user {user_id}")
                 return {"success": True, "message": "Analysis completed successfully", "data": format_analysis_for_frontend(recent)}
 
-        if not business_goal and not files:
-            raise HTTPException(status_code=400, detail="Business goal or a document/image upload is required")
+        # No check-up without the person's own words (see the streaming route).
+        if len((business_goal or "").split()) < MIN_GOAL_WORDS:
+            raise HTTPException(status_code=400, detail="Tell us about your business first: what you sell, who buys it, and what you want to know.")
 
         # Uses one of this week's checkups; HTTP 429 if none are left.
         checkup = reserve_checkup(db, db.get(User, user_id))
@@ -769,7 +772,7 @@ async def get_user_analyses(
 
 
 @router.get("/analyses/{analysis_id}")
-async def get_analysis_detail(
+def get_analysis_detail(
     analysis_id: int,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -825,6 +828,8 @@ async def get_analysis_detail(
 #     be read is named in the check-up as unreadable, never silently dropped.
 # Measured: 8 dense screenshots read together in about 15 s.
 IMAGE_ENDINGS = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
+# Fewest words of the person's own description before a check-up runs.
+MIN_GOAL_WORDS = 3
 DOCUMENT_ENDINGS = ('.pdf', '.docx', '.doc', '.xlsx', '.xls', '.csv', '.txt')
 # The tries for one picture: (vision model, longest wait in seconds).
 # A dense screenshot normally takes 10-15 s on the fast model.
@@ -969,6 +974,7 @@ async def analyze_business_goal_stream(
     content_type = request.headers.get("content-type", "")
     business_goal = ""
     files = []
+    business_link = None
     clarifications = None
     clarity_corpus_id = None
 
@@ -976,11 +982,13 @@ async def analyze_business_goal_stream(
         if "application/json" in content_type:
             body = await request.json()
             business_goal = body.get("business_goal", "")
+            business_link = body.get("business_link")
             clarifications = body.get("clarifications")
             clarity_corpus_id = body.get("clarity_corpus_id")
         elif "multipart/form-data" in content_type:
             form_data = await request.form()
             business_goal = form_data.get("business_goal", "")
+            business_link = form_data.get("business_link")
             files = form_data.getlist("files")
             raw_clar = form_data.get("clarifications")
             if raw_clar:
@@ -1001,8 +1009,17 @@ async def analyze_business_goal_stream(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to parse request: {e}")
 
-    if not business_goal and not files:
-        raise HTTPException(status_code=400, detail="Business goal or file upload required")
+    # No check-up runs until the person has described their business in
+    # their own words: files or a link alone are not enough (owner's
+    # decision, 7 December 2026). The page checks this too.
+    if len((business_goal or "").split()) < MIN_GOAL_WORDS:
+        raise HTTPException(status_code=400, detail="Tell us about your business first: what you sell, who buys it, and what you want to know.")
+    # The business's own page, if given (a bad address is refused here).
+    from decision_engine.business_link import based_on_line, clean_link, link_notes, read_link
+    try:
+        business_link = clean_link(business_link if isinstance(business_link, str) else None)
+    except ValueError as bad_link:
+        raise HTTPException(status_code=400, detail=str(bad_link))
 
     business_goal = _merge_clarifications_into_goal(business_goal, clarifications) or ""
 
@@ -1016,7 +1033,7 @@ async def analyze_business_goal_stream(
     from sqlalchemy import desc as _desc
     # The saved result for the same text (with files the saved text includes
     # what the files said, so this only applies without files).
-    if business_goal.strip() and not uploads:
+    if business_goal.strip() and not uploads and not business_link:
         recent = (
             db.query(BusinessAnalysis)
             .filter(BusinessAnalysis.user_id == user_id, BusinessAnalysis.business_goal == business_goal)
@@ -1038,7 +1055,7 @@ async def analyze_business_goal_stream(
     # and asked again): wait for that one and send its result here.
     # Keyed on what the user sent (text + file names and sizes), not on what
     # the files are read as, which can differ from one reading to the next.
-    run_key = (user_id, business_goal, _uploads_key(uploads))
+    run_key = (user_id, business_goal, _uploads_key(uploads), business_link)
     running = _running_analyses.get(run_key)
     if running and not running["task"].done():
         running["listeners"] += 1
@@ -1088,7 +1105,11 @@ async def analyze_business_goal_stream(
 
     async def _run_analysis():
         try:
-            # 1. Read the uploaded files first (pictures at the same time).
+            # 1. Read the business's page and the uploaded files, all at the
+            #    same time (the page in its own task, the pictures together).
+            link_task = asyncio.create_task(read_link(business_link)) if business_link else None
+            if link_task and not uploads:
+                await _progress_callback(5, "Reading your page")
             goal = business_goal
             if uploads:
                 await _progress_callback(5, f"Reading your {len(uploads)} file{'s' if len(uploads) != 1 else ''}")
@@ -1101,9 +1122,15 @@ async def analyze_business_goal_stream(
                 if not goal.strip():
                     raise ValueError("Could not read anything from the uploaded files. Please add a short description.")
 
-            # 2. The check-up itself.
+            found_link = await link_task if link_task else None
+
+            # 2. The check-up itself. The page's text goes in the extra notes
+            #    (not saved as their goal), with what it was based on.
             from decision_engine.founder_context import build_founder_context
             founder_context = build_founder_context(db, user_id, _has_answers(clarifications))
+            notes = link_notes(found_link)
+            if notes:
+                founder_context = f"{founder_context}\n\n{notes}".strip()
 
             analyzer = create_analyzer(db)
             result = await analyzer.analyze(
@@ -1111,6 +1138,7 @@ async def analyze_business_goal_stream(
                 user_id=user_id,
                 progress_callback=_progress_callback,
                 founder_context=founder_context,
+                based_on=based_on_line(found_link, len(uploads)),
             )
             _raw_stacks = result["data"].get("recommended_tool_stacks", [])
             _bottleneck_title = result["data"].get("primary_bottleneck", {}).get("title", "")
@@ -1193,7 +1221,7 @@ async def analyze_business_goal_stream(
 
 
 @router.delete("/analyses/{analysis_id}")
-async def delete_analysis(
+def delete_analysis(
     analysis_id: int,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)

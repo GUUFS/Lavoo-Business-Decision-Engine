@@ -91,7 +91,7 @@ def _serialize_contact_message(c: ContactMessage) -> Dict[str, Any]:
 # ─── Endpoints ───────────────────────────────────────────────────────────────
 
 @router.get("")
-async def list_contact_inquiries(
+def list_contact_inquiries(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     search: Optional[str] = Query(None),
@@ -156,7 +156,7 @@ async def list_contact_inquiries(
 
 
 @router.get("/{inquiry_id}")
-async def get_contact_inquiry_detail(
+def get_contact_inquiry_detail(
     inquiry_id: int,
     current_admin: User = Depends(admin_required),
     db: Session = Depends(get_db)
@@ -175,7 +175,7 @@ async def get_contact_inquiry_detail(
 
 
 @router.post("/{inquiry_id}/reply")
-async def reply_to_contact_inquiry(
+def reply_to_contact_inquiry(
     inquiry_id: int,
     payload: ContactReplyRequest,
     current_admin: User = Depends(admin_required),
@@ -240,7 +240,7 @@ async def reply_to_contact_inquiry(
 
 
 @router.patch("/{inquiry_id}/status")
-async def update_contact_inquiry_status(
+def update_contact_inquiry_status(
     inquiry_id: int,
     payload: UpdateContactStatusRequest,
     current_admin: User = Depends(admin_required),
@@ -278,7 +278,7 @@ async def update_contact_inquiry_status(
 
 
 @router.delete("/{inquiry_id}")
-async def delete_contact_inquiry(
+def delete_contact_inquiry(
     inquiry_id: int,
     current_admin: User = Depends(admin_required),
     db: Session = Depends(get_db)

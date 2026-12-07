@@ -78,7 +78,7 @@ def award_points_to_user(db: Session, user: User, points: int):
 # ===== API Endpoints =====
 
 @router.get("", response_model=List[MissionResponse])
-async def get_missions(
+def get_missions(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -165,7 +165,7 @@ async def get_missions(
 
 
 @router.get("/{mission_id}", response_model=MissionResponse)
-async def get_mission(
+def get_mission(
     mission_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -244,7 +244,7 @@ async def get_mission(
 
 
 @router.post("/{mission_id}/start")
-async def start_mission(
+def start_mission(
     mission_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -307,7 +307,7 @@ async def start_mission(
 
 
 @router.post("/{mission_id}/steps/{step_id}/complete")
-async def complete_step(
+def complete_step(
     mission_id: int,
     step_id: int,
     request: CompleteStepRequest,
@@ -392,7 +392,7 @@ async def complete_step(
 
 
 @router.get("/active/current")
-async def get_active_mission(
+def get_active_mission(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):

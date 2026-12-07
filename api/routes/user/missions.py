@@ -76,7 +76,7 @@ class MissionResponse(BaseModel):
 
 
 @router.get("")
-async def get_user_missions(
+def get_user_missions(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -188,7 +188,7 @@ async def get_user_missions(
 
 
 @router.get("/active")
-async def get_active_missions(
+def get_active_missions(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -243,7 +243,7 @@ async def get_active_missions(
 
 
 @router.get("/constraints/active")
-async def get_active_constraints(
+def get_active_constraints(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
@@ -308,7 +308,7 @@ async def get_active_constraints(
 
 
 @router.post("/constraints/{constraint_id}/resolve")
-async def resolve_constraint(
+def resolve_constraint(
     constraint_id: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -374,7 +374,7 @@ class MissionActivateRequest(BaseModel):
     opening_note: Optional[str] = None
 
 @router.post("/{analysis_id}/activate")
-async def activate_mission(
+def activate_mission(
     analysis_id: int,
     body: MissionActivateRequest,
     db: Session = Depends(get_db),
@@ -444,7 +444,7 @@ class MissionAdjustRequest(BaseModel):
 
 
 @router.post("/{analysis_id}/adjust")
-async def adjust_mission(
+def adjust_mission(
     analysis_id: int,
     body: MissionAdjustRequest,
     db: Session = Depends(get_db),
@@ -501,7 +501,7 @@ class RoadmapCommentRequest(BaseModel):
     parent_id: Optional[str] = None
 
 @router.post("/{analysis_id}/roadmap-comment")
-async def add_roadmap_comment(
+def add_roadmap_comment(
     analysis_id: int,
     body: RoadmapCommentRequest,
     db: Session = Depends(get_db),
@@ -566,7 +566,7 @@ async def add_roadmap_comment(
 
 
 @router.delete("/{analysis_id}/roadmap-comment/{comment_id}")
-async def delete_roadmap_comment(
+def delete_roadmap_comment(
     analysis_id: int,
     comment_id: str,
     task_id: str,
@@ -688,7 +688,7 @@ def refresh_mission_voo_insight(
 
 
 @router.get("/{analysis_id}")
-async def get_mission_details(
+def get_mission_details(
     analysis_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -788,7 +788,7 @@ async def get_mission_details(
 
 
 @router.post("/{analysis_id}/steps/{step_number}/complete")
-async def complete_mission_step(
+def complete_mission_step(
     analysis_id: int,
     step_number: int,
     body: MissionStepComplete,

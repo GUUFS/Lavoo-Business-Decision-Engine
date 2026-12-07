@@ -13,7 +13,7 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/security", tags=["security"])
 
 @router.get("/metrics")
-async def get_security_metrics(db: Session = Depends(get_db), _user=Depends(admin_required)):
+def get_security_metrics(db: Session = Depends(get_db), _user=Depends(admin_required)):
     """
     Real-time security metrics for the admin dashboard's stat cards. Field
     names here must match app/(admin)/admin/security/page.tsx's
@@ -62,7 +62,7 @@ async def get_security_metrics(db: Session = Depends(get_db), _user=Depends(admi
 
 
 @router.get("/events")
-async def get_security_events(
+def get_security_events(
     limit: int = 50,
     offset: int = 0,
     db: Session = Depends(get_db),
@@ -138,7 +138,7 @@ async def get_security_events(
 
 
 @router.get("/firewall-rules")
-async def get_firewall_rules(db: Session = Depends(get_db), _user=Depends(admin_required)):
+def get_firewall_rules(db: Session = Depends(get_db), _user=Depends(admin_required)):
     try:
         result = db.execute(text("SELECT * FROM firewall_rules ORDER BY priority DESC, created_at DESC")).fetchall()
         rules = []
@@ -160,7 +160,7 @@ async def get_firewall_rules(db: Session = Depends(get_db), _user=Depends(admin_
 
 
 @router.get("/vulnerability-scans")
-async def get_vulnerability_scans(
+def get_vulnerability_scans(
     limit: int = Query(10, ge=1),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db), 
@@ -201,7 +201,7 @@ async def get_vulnerability_scans(
 
 
 @router.get("/top-attacking-ips")
-async def get_top_attacking_ips(db: Session = Depends(get_db), _user=Depends(admin_required)):
+def get_top_attacking_ips(db: Session = Depends(get_db), _user=Depends(admin_required)):
     try:
         result = db.execute(text("SELECT * FROM top_attacking_ips")).fetchall()
         ips = []

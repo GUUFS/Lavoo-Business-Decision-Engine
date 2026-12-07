@@ -27,7 +27,7 @@ class SetPartnerRequest(BaseModel):
 
 
 @router.get("")
-async def get_users_for_permissions(
+def get_users_for_permissions(
     limit: int = 10,
     page: int = 1,
     search: str = "",
@@ -104,7 +104,7 @@ async def get_users_for_permissions(
 
 
 @router.patch("/{user_id}/role")
-async def set_user_role(
+def set_user_role(
     user_id: int,
     request: SetRoleRequest,
     current_user: User = Depends(admin_required),
@@ -157,7 +157,7 @@ async def set_user_role(
 
 
 @router.patch("/{user_id}/staff")
-async def set_user_staff(
+def set_user_staff(
     user_id: int,
     request: SetStaffRequest,
     current_user: User = Depends(admin_required),
@@ -203,7 +203,7 @@ async def set_user_staff(
     }
 
 @router.patch("/{user_id}/partner")
-async def set_user_partner(
+def set_user_partner(
     user_id: int,
     request: SetPartnerRequest,
     background_tasks: BackgroundTasks,

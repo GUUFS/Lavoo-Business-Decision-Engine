@@ -87,6 +87,22 @@ def _repair_json(text: str) -> str:
     return result
 
 
+# ── Truth rules: no made-up facts or numbers ────────────────────────────────
+# Added to every step that writes about the business (Stages 1, 2, 3 and the
+# roadmap). A UX review (5 December 2026) found a check-up that stated
+# "you run sales, delivery and operations at the same time" when the person
+# never said so, and exact-sounding numbers ("30-50 hours", "8-20 qualified
+# opportunities") with no reason given. Several prompts asked for exactly
+# that ("calibrated ranges from comparable businesses", "never hedge", "the
+# person ... is also running every other function"); those lines now follow
+# these rules instead.
+TRUTH_RULES = """TRUTH RULES (these come before every other instruction below):
+1. FACTS: Only what the business shared (its own words, and anything read from its link or files, all shown below) may be stated as fact. Never state anything else about this business as a fact: not its team size, who does which job, its tools, prices, customers, channels or numbers.
+2. ASSUMPTIONS: When advice needs an assumption, say so in the same sentence in plain words: "If you handle sales yourself, ..." or "You likely ...". Never write a guess as if it were known.
+3. NUMBERS: Use a number only if (a) it comes from what the business shared, or (b) it is a rough estimate marked "about" or "roughly" with its reason in the same sentence (e.g. "about 3 hours a week, if each report is written by hand"). No exact-sounding ranges without their reason, and no figures credited to "industry benchmarks" or "comparable businesses". A target the business sets and measures itself ("count how many of your last 50 buyers order again") is better than a predicted figure.
+4. MISSING DETAILS: If something important was not shared (what is sold, who buys, what is working, the numbers), say plainly what is missing instead of filling it in."""
+
+
 def _safe_json_loads(text: str) -> Any:
     """json.loads with automatic repair on truncated output. Also removes
     dashes from the text (see text_cleanup.py)."""
@@ -207,7 +223,7 @@ class AgenticAnalyzer:
     # =========================================================================
 
     async def analyze(self, user_query: str, user_id: int, progress_callback=None, founder_context: str = "",
-                      preview_callback=None) -> Dict[str, Any]:
+                      preview_callback=None, based_on: str | None = None) -> Dict[str, Any]:
         """
         Main analysis pipeline — orchestrates all agents.
 
@@ -223,7 +239,10 @@ class AgenticAnalyzer:
                 The ad check-up uses it to show its teaser early. `data` has
                 the same keys the result page reads (primary_bottleneck,
                 secondary_constraints, action_plans, strategic_priority,
-                what_to_stop, execution_roadmap).
+                what_to_stop, execution_roadmap, based_on).
+            based_on: the "Based on: ..." line for the result (what the
+                check-up read: the person's words, their link, their files).
+                Saved with the analysis and returned with it.
 
         Returns:
             Complete analysis dict matching the frontend result page format
@@ -299,6 +318,7 @@ class AgenticAnalyzer:
                         "strategic_priority": primary_result.get("strategic_priority"),
                         "what_to_stop": primary_result.get("what_to_stop"),
                         "execution_roadmap": [],
+                        "based_on": based_on,
                     })
                 except Exception as preview_error:
                     # The preview is a nice-to-have: the full result still follows.
@@ -357,6 +377,7 @@ class AgenticAnalyzer:
                 duration=duration_seconds,
                 confidence_score=confidence_score,
                 recommendation_mode=recommendation_mode,
+                based_on=based_on,
             )
 
             response = self._format_for_frontend(
@@ -369,6 +390,7 @@ class AgenticAnalyzer:
                 roadmap_result=roadmap_result,
                 recommendation_mode=recommendation_mode,
             )
+            response["data"]["based_on"] = based_on
 
             await _emit(100, "Analysis complete!")
             logger.info(f"Analysis complete in {duration_seconds:.1f}s")
@@ -565,6 +587,8 @@ You have pattern recognition across thousands of businesses in retail, SaaS, ser
 
 PERSONA RULE: Write every text field in SECOND PERSON — say "you", "your", "you are". NEVER say "the user", "the founder", "the owner", "this person", or any third-person reference. You are speaking directly to this person as their senior strategic advisor.
 
+{TRUTH_RULES}
+
 USER CHALLENGE: "{user_query}"
 
 TASK: Diagnose THE SINGLE root-cause bottleneck that, if fixed, would unlock the most forward progress right now.
@@ -581,15 +605,15 @@ STEP 4 — PATTERN RECOGNITION: Name the business archetype this matches. Exampl
 
 STEP 5 — MISDIAGNOSIS TRAP: What would 90% of advisors, courses, and generic content wrongly diagnose? Name it and explain why it is wrong FOR YOUR SPECIFIC SITUATION. This is the insight that separates $50K consulting from free advice.
 
-STEP 6 — 90-DAY COST MODEL: If you ignore this bottleneck for 90 days, model the cost across: (a) direct loss — revenue or customers forfeited, (b) compounding damage — how the problem gets WORSE over time, not just persists, (c) opportunity cost — what you CANNOT build while this consumes capacity. Use calibrated ranges from comparable businesses.
+STEP 6 — 90-DAY COST MODEL: If you ignore this bottleneck for 90 days, model the cost across: (a) direct loss — revenue or customers forfeited, (b) compounding damage — how the problem gets WORSE over time, not just persists, (c) opportunity cost — what you CANNOT build while this consumes capacity. Put a number on it only as the TRUTH RULES allow.
 
 STEP 7 — UNIT ECONOMICS IMPACT: How does this bottleneck distort your unit economics? Connect the root cause to CAC, LTV, payback period, gross margin, or contribution margin.
 
 CRITICAL OUTPUT RULES:
-- ONE bottleneck only. Commit. Do not hedge.
+- ONE bottleneck only. Commit to it; when it rests on an assumption, name the assumption (TRUTH RULES 2).
 - Title names the broken or missing SYSTEM — not a symptom. Good: "No Post-Purchase Activation Sequence to Convert One-Time Buyers". Bad: "Sales Issues".
 - Description: EXACTLY 2 sentences, second person, states the structural gap and the pattern archetype. Hard limit: 40 words maximum.
-- Consequence: EXACTLY 2 sentences, second person, models 90-day cost with ONE calibrated range. Hard limit: 40 words maximum.
+- Consequence: EXACTLY 2 sentences, second person, the 90-day cost of ignoring it, with a number only as the TRUTH RULES allow. Hard limit: 40 words maximum.
 - strategic_priority: ONE sentence, second person, names the specific mechanism. Hard limit: 25 words maximum. Good: "Build a 3-email post-purchase sequence that fires within 24 hours and drives second transaction within 14 days." Bad: "Focus on retention."
 - what_to_stop: ONE sentence, second person, names the specific behavior and its cost. Hard limit: 25 words maximum.
 - RECOMMENDATION MODE:
@@ -601,7 +625,7 @@ OUTPUT FORMAT (JSON only, no markdown):
     "primary_bottleneck": {{
         "title": "Specific structural problem title (5-10 words) — names the missing or broken system",
         "description": "2 sentences max 40 words. Structural gap + pattern archetype.",
-        "consequence": "2 sentences max 40 words. 90-day cost with one calibrated range."
+        "consequence": "2 sentences max 40 words. 90-day cost, a number only as the TRUTH RULES allow."
     }},
     "strategic_priority": "One sentence max 25 words naming the specific mechanism to build this week.",
     "what_to_stop": "One sentence max 25 words naming the specific behavior to eliminate and its cost.",
@@ -651,6 +675,8 @@ Your job is not to list more problems. It is to identify the forces that create 
 
 PERSONA RULE: Write every text field in SECOND PERSON — say "you", "your". NEVER use third-person references.
 
+{TRUTH_RULES}
+
 USER CHALLENGE: "{user_query}"
 PRIMARY BOTTLENECK: "{primary_title}"
 
@@ -664,7 +690,7 @@ CONSTRAINT ANALYSIS FRAMEWORK:
 
 3. EVIDENCE TEST: Ground each constraint in something you explicitly described OR a structural consequence that necessarily follows from your situation. If inferring, state the inference chain.
 
-4. CAPACITY DRAIN: At least one constraint should address your CAPACITY to solve the primary bottleneck — the person who must fix the problem is also running every other function. Identify where this capacity drain hits hardest.
+4. CAPACITY: Address your capacity to fix the primary bottleneck only if what you shared shows it (for example you said you work alone or have no time). Otherwise do not assume who does what; if it matters, word it as an assumption (TRUTH RULES 2).
 
 5. SEVERITY ORDERING: Rank by compounding velocity — the constraint that accelerates damage fastest goes first.
 
@@ -1702,17 +1728,21 @@ step_index is 1-based, counting within THIS plan's own step list. Omit any step 
         primary_title = primary_result["primary_bottleneck"]["title"]
         constraints = json.dumps([c["title"] for c in secondary_result["secondary_constraints"]])
 
-        prompt_actions = f"""You are a senior strategist building a ranked action plan with the analytical rigor of BCG's "value creation roadmap" and the execution specificity that a solo founder with 2–3 hours per day actually needs.
+        # The shared part of both prompts: the standards, the business, the
+        # ranking method (and the TRUTH RULES, so nothing is made up).
+        plans_brief = f"""You are a senior strategist building a ranked action plan with the analytical rigor of BCG's "value creation roadmap" and the execution specificity that a small business owner with limited time actually needs.
 
 Your strategic advantage over traditional consulting: you do not present options and let the client decide. You commit to the highest-leverage sequence and explain why the alternatives are inferior. A $50,000 consulting deck gives you 5 equally-weighted recommendations. This analysis gives you a ranked stack where #1 is the clear priority and the reasoning for the ranking is transparent.
 
 GLOBAL QUALITY STANDARDS — every field must pass ALL of these:
 1. PERSONA: Second person only — "you", "your". NEVER "the user", "the founder", "the owner", or any third-person reference.
 2. SPECIFICITY: Passes the intern test — a smart person with zero context about your business executes this correctly on first attempt.
-3. QUANTIFICATION: Every impact statement names a specific metric, a calibrated directional range (e.g. "15–30%"), and a timeframe ("within 45 days"). No vague language like "significant improvement" or "better results".
-4. COMMITMENT: Never hedge with "consider", "might", "could", or "it depends". Commit to the recommendation and state the assumption if context is thin.
+3. MEASURABLE: Every impact statement names the specific metric that should move, how you will see it moving, and a timeframe ("within 45 days"). No vague language like "significant improvement" or "better results". Numbers only as the TRUTH RULES allow.
+4. COMMITMENT: Do not hedge with "consider" or "it depends". Commit to the recommendation; when it rests on something not shared, name that assumption with "if" (TRUTH RULES 2).
 5. CONTRARIAN: For every plan, name what conventional advice would tell you to do — and explain in one sentence why that is wrong for your specific situation.
 6. FORMATTING: Do NOT start any list item, step, or task with a dash (-), bullet (•), or em dash (—). Write plain complete sentences only.
+
+{TRUTH_RULES}
 
 USER CHALLENGE: "{user_query}"
 PRIMARY BOTTLENECK: "{primary_title}"
@@ -1728,9 +1758,46 @@ RANKING METHODOLOGY (BCG impact-feasibility matrix, adapted for solo founders):
 - EXECUTION INDEPENDENCE: Can you start this alone, this week, with no external dependencies?
 - REVERSIBILITY: Can you course-correct cheaply if the first approach needs adjustment?
 Rank 1 = highest impact velocity × leverage multiplier, executable independently, with course-correction optionality.
-Do NOT rank by effort. A high-effort plan can be rank 1 if it unlocks everything downstream.
+Do NOT rank by effort. A high-effort plan can be rank 1 if it unlocks everything downstream."""
 
-PER-PLAN REQUIREMENTS:
+        # 1. The outline: the ranked plans' titles and focus, one quick call.
+        #    One call used to write every plan in full (up to 2,500 tokens,
+        #    34-41 s measured); now each plan is written by its own call, all
+        #    at the same time (step 2), so the plans are ready in ~10-15 s.
+        outline_prompt = plans_brief + """
+
+OUTPUT FORMAT (JSON only, no markdown). Only the ranked outline now: each plan will be written in full separately.
+{
+    "action_plans": [
+        {
+            "id": 1,
+            "title": "Specific title naming what is being built, fixed, or created (5-10 words), not a category",
+            "focus": "One sentence: what this plan changes and why it ranks here.",
+            "effort_level": "Low or Medium or High"
+        }
+    ],
+    "exclusions_note": "Strategies considered but excluded: [name each with a concrete reason tied to your specific situation, stage, and constraints]."
+}"""
+        plan_format = """
+OUTPUT FORMAT (JSON only, no markdown): this one plan.
+{
+    "what_to_do": [
+        "Step 1 in second person: exact action + specific output + completion signal.",
+        "Step 2 building on step 1: exact action + specific output + completion signal.",
+        "Step 3 building on step 2: exact action + specific output + completion signal."
+    ],
+    "why_it_matters": [
+        "The metric that moves, how you will see it, and by when (numbers only as the TRUTH RULES allow).",
+        "Once complete, this unlocks [specific compounding effect that was previously blocked]."
+    ],
+    "failure_mode": "You will be tempted to [specific trap] because [reason] — when this happens, [corrective action].",
+    "time_to_first_signal": "First signal in X days — when you observe [specific measurable event]. If absent by day Y, [diagnostic action].",
+    "conventional_vs_this": {
+        "conventional": "Standard advice would tell you to [common recommendation].",
+        "why_wrong": "That is wrong for your situation because [specific reason tied to your stage and context]."
+    }
+}"""
+        plan_rules = """PER-PLAN REQUIREMENTS:
 
 "what_to_do" — EXACTLY 3–5 steps (no more than 5) in second person. Each step contains:
 (a) The EXACT action to take
@@ -1742,9 +1809,9 @@ Good: "Build a 3-question post-purchase survey in Typeform targeting the moment 
 Bad: "Collect customer feedback using a form tool."
 
 "why_it_matters" — EXACTLY 2–3 impact statements (no more than 3) in second person:
-At least one must name a UNIT ECONOMICS metric (CAC, LTV, gross margin, payback period, contribution margin) with a calibrated range and timeframe.
+At least one must name the money metric that should move (sales, repeat orders, cost per customer, margin) and how you will see it move within a timeframe; a number only as the TRUTH RULES allow.
 At least one must name a COMPOUNDING effect — what becomes possible only after this action is complete.
-Good: "You will increase repeat purchase rate by 18–35% within 60 days, based on patterns in comparable direct-to-consumer businesses with similar first-purchase AOV."
+Good: "Within 60 days you will see more second orders: count how many of your last 50 buyers order again, against how many did before."
 Bad: "You will improve customer loyalty."
 
 "failure_mode" — One sentence in second person naming the single most common reason this plan stalls, written as a direct warning:
@@ -1755,52 +1822,64 @@ Bad: "You will improve customer loyalty."
 
 "conventional_vs_this" — One sentence each:
 "conventional": what standard advice (blogs, courses, generic consultants) would recommend.
-"why_wrong": why that advice is wrong or suboptimal for your specific situation and stage.
+"why_wrong": why that advice is wrong or suboptimal for your specific situation and stage."""
 
-OUTPUT FORMAT (JSON only, no markdown):
-{{
-    "action_plans": [
-        {{
-            "id": 1,
-            "title": "Specific title naming what is being built, fixed, or created (5-10 words) — not a category",
-            "what_to_do": [
-                "Step 1 in second person: exact action + specific output + completion signal.",
-                "Step 2 building on step 1: exact action + specific output + completion signal.",
-                "Step 3 building on step 2: exact action + specific output + completion signal."
-            ],
-            "why_it_matters": [
-                "You will [specific unit economics outcome with calibrated range and timeframe].",
-                "Once complete, this unlocks [specific compounding effect that was previously blocked].",
-                "This shifts your [specific metric] by [specific directional change] within [specific timeframe]."
-            ],
-            "failure_mode": "You will be tempted to [specific trap] because [reason] — when this happens, [corrective action].",
-            "time_to_first_signal": "First signal in X days — when you observe [specific measurable event]. If absent by day Y, [diagnostic action].",
-            "conventional_vs_this": {{
-                "conventional": "Standard advice would tell you to [common recommendation].",
-                "why_wrong": "That is wrong for your situation because [specific reason tied to your stage and context]."
-            }},
-            "effort_level": "Low or Medium or High"
-        }}
-    ],
-    "exclusions_note": "Strategies considered but excluded: [name each with a concrete reason tied to your specific situation, stage, and constraints]."
-}}"""
+        def _json_from(text: str) -> Any:
+            """The JSON in a model answer (with or without ``` fences)."""
+            text = text.strip()
+            if "```json" in text:
+                text = text.split("```json")[1].split("```")[0].strip()
+            elif "```" in text:
+                text = text.split("```")[1].split("```")[0].strip()
+            return _safe_json_loads(text)
 
         try:
-            response = await self._llm(
+            outline_answer = await self._llm(
                 model=self.fast_model,
-                messages=[{"role": "user", "content": prompt_actions}],
+                messages=[{"role": "user", "content": outline_prompt}],
                 temperature=0.7,
-                max_tokens=2500,
+                max_tokens=700,
             )
-            result_text = response.choices[0].message.content.strip()
+            outline = _json_from(outline_answer.choices[0].message.content)
+            ranked = [p for p in (outline.get("action_plans") or []) if isinstance(p, dict) and p.get("title")][:5]
+            if not ranked:
+                raise ValueError("Stage 3 outline returned no plans")
 
-            if "```json" in result_text:
-                result_text = result_text.split("```json")[1].split("```")[0].strip()
-            elif "```" in result_text:
-                result_text = result_text.split("```")[1].split("```")[0].strip()
+            # 2. Each plan in full, all at the same time. Every call sees the
+            #    other titles, so the plans don't repeat each other's work.
+            async def _write_plan(index: int, plan: dict) -> dict | None:
+                """One plan's steps and reasons; tried twice, None if both fail."""
+                others = "\n".join(f"- {p['title']}" for i, p in enumerate(ranked) if i != index) or "- (none)"
+                prompt = (plans_brief + "\n\n" + plan_rules + "\n\n"
+                          + f'WRITE PLAN #{index + 1} ONLY: "{plan["title"]}"\n'
+                          + f'Its focus: {plan.get("focus") or ""}\n'
+                          + f"The other plans (written separately; do not repeat their work):\n{others}\n"
+                          + plan_format)
+                for attempt in (1, 2):
+                    try:
+                        answer = await self._llm(
+                            model=self.fast_model,
+                            messages=[{"role": "user", "content": prompt}],
+                            temperature=0.7,
+                            max_tokens=900,
+                        )
+                        body = _json_from(answer.choices[0].message.content)
+                        if isinstance(body, dict) and body.get("what_to_do"):
+                            return {"id": index + 1, "title": plan["title"],
+                                    "effort_level": plan.get("effort_level") or "Medium", **{
+                                        k: v for k, v in body.items() if k not in ("id", "title")}}
+                    except Exception as plan_error:
+                        logger.warning(f"Stage 3 plan {index + 1} try {attempt} failed: {plan_error}")
+                return None
 
-            result = _safe_json_loads(result_text)
-            action_plans = result["action_plans"]
+            written = await asyncio.gather(*(_write_plan(i, p) for i, p in enumerate(ranked)))
+            # 3. The plans that were written, in rank order (renumbered).
+            action_plans = [p for p in written if p]
+            if not action_plans:
+                raise ValueError("Stage 3 could not write any action plan")
+            for number, plan in enumerate(action_plans, 1):
+                plan["id"] = number
+            result = {"action_plans": action_plans, "exclusions_note": outline.get("exclusions_note") or ""}
 
             # The caller matches the tools itself (see assign_tools above).
             if not assign_tools:
@@ -2146,6 +2225,8 @@ The consulting firms produce 80-page implementation roadmaps that sit in a drawe
 
 PERSONA RULE: Write every text field in SECOND PERSON — "you", "your". NEVER use third-person. You are speaking directly to the person who will execute this roadmap.
 
+{TRUTH_RULES}
+
 USER CHALLENGE: "{user_query}"
 ACTION PLANS (in priority order): {action_list}
 FIRST STEPS PER ACTION: {action_steps_json}
@@ -2413,8 +2494,9 @@ OUTPUT FORMAT (JSON only, no markdown):
         duration: float,
         confidence_score: int,
         recommendation_mode: str = "automation_stack",
+        based_on: str | None = None,
     ) -> int:
-        """Persist analysis results to the database."""
+        """Persist analysis results to the database (based_on: the "Based on: ..." line)."""
         from database.pg_models import BusinessAnalysis
 
         # Clear any aborted transaction state left by earlier DB operations
@@ -2461,6 +2543,7 @@ OUTPUT FORMAT (JSON only, no markdown):
                 ),
                 recommendation_mode=recommendation_mode,
                 single_tool_recommendation=single_tool_recommendation,
+                based_on=based_on,
             )
 
             self.db.add(analysis)

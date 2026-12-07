@@ -39,7 +39,7 @@ def _serialize(entry: StaffReferralPool, db: Session) -> dict:
 
 
 @router.get("")
-async def list_staff_referral_pool(
+def list_staff_referral_pool(
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -48,7 +48,7 @@ async def list_staff_referral_pool(
 
 
 @router.get("/{entry_id}/referrals")
-async def list_staff_referral_assignments(
+def list_staff_referral_assignments(
     entry_id: int,
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
@@ -101,7 +101,7 @@ async def list_staff_referral_assignments(
 
 
 @router.post("")
-async def add_staff_referral_email(
+def add_staff_referral_email(
     body: AddStaffEmail,
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
@@ -137,7 +137,7 @@ async def add_staff_referral_email(
 
 
 @router.delete("/{entry_id}")
-async def remove_staff_referral_email(
+def remove_staff_referral_email(
     entry_id: int,
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
@@ -158,7 +158,7 @@ async def remove_staff_referral_email(
 
 
 @router.post("/backfill")
-async def backfill_staff_referrals(
+def backfill_staff_referrals(
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
 ):

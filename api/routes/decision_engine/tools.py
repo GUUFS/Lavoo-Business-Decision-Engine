@@ -21,7 +21,7 @@ router = APIRouter()
 
 
 @router.get("/recommend")
-async def get_recommendations(query: str, top_k: int = 3, db: Session = Depends(get_db)):
+def get_recommendations(query: str, top_k: int = 3, db: Session = Depends(get_db)):
     """
     Get top_k AI tool recommendations based on user query.
 
@@ -42,7 +42,7 @@ async def get_recommendations(query: str, top_k: int = 3, db: Session = Depends(
 
 
 @router.get("/analyze", response_model=dict[str, list[str]])
-async def get_business_analysis(user_role: str, db: Session = Depends(get_db)):
+def get_business_analysis(user_role: str, db: Session = Depends(get_db)):
     """
     Get business insights (SWOT) based on user role.
 
@@ -62,7 +62,7 @@ async def get_business_analysis(user_role: str, db: Session = Depends(get_db)):
 
 
 @router.get("/compare", response_model=dict[str, dict[str, Any]])
-async def get_tool_comparison(tools: str, db: Session = Depends(get_db)):
+def get_tool_comparison(tools: str, db: Session = Depends(get_db)):
     """
     Compare up to 4 AI tools side-by-side.
 
@@ -102,7 +102,7 @@ async def get_tool_comparison(tools: str, db: Session = Depends(get_db)):
 
 
 @router.get("/tools/search")
-async def search_tools(query: str, limit: int = 10, db: Session = Depends(get_db)):
+def search_tools(query: str, limit: int = 10, db: Session = Depends(get_db)):
     """
     Search for tools by name, category, or description.
 
@@ -150,7 +150,7 @@ async def search_tools(query: str, limit: int = 10, db: Session = Depends(get_db
 
 
 @router.get("/tools/{tool_id}")
-async def get_tool_details(tool_id: int, db: Session = Depends(get_db)):
+def get_tool_details(tool_id: int, db: Session = Depends(get_db)):
     """
     Get detailed information about a specific tool.
 
