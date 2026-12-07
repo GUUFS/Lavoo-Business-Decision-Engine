@@ -29,7 +29,11 @@ from database.pg_models import (
     VooCallLog,
 )
 from api.routes.auth.login import get_current_user
-from api.routes.dependencies import get_current_user_optional
+from api.routes.dependencies import admin_required, get_current_user_optional
+from decision_engine.build_room_weekly_insight import (
+    get_cached_weekly_insight,
+    get_or_generate_weekly_insight,
+)
 from api.routes.user.missions import _flatten_roadmap_tasks
 from api.cache import get_cached, set_cached, delete_cached
 from api.services.notification_service import NotificationService
@@ -2124,6 +2128,40 @@ async def get_community_stats(
     except Exception as e:
         logger.error(f"Community stats error: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch community stats")
+
+
+@router.get("/weekly-insight")
+async def get_weekly_buildroom_insight(
+    background_tasks: BackgroundTasks = None,
+    _current_user: Optional[User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    """Return this week's NVIDIA-synthesized Build Room sidebar insight."""
+    try:
+        data = get_cached_weekly_insight(db=db, background_tasks=background_tasks)
+        return {"success": True, "data": data}
+    except Exception as exc:
+        logger.error("Weekly Build Room insight fetch error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to fetch weekly Build Room insight")
+
+
+@router.post("/weekly-insight/refresh")
+async def refresh_weekly_buildroom_insight(
+    _admin: User = Depends(admin_required),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: regenerate the current week's Build Room insight via NVIDIA NIM."""
+    try:
+        data = get_or_generate_weekly_insight(
+            db=db,
+            force_refresh=True,
+            background_tasks=None,
+            read_only_if_missing=False,
+        )
+        return {"success": True, "data": data}
+    except Exception as exc:
+        logger.error("Weekly Build Room insight refresh error: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to refresh weekly Build Room insight")
 
 
 # ─── Channels ───────────────────────────────────────────────────────────────

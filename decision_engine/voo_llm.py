@@ -30,10 +30,10 @@ def strip_web_citations(text: str) -> str:
 
 
 def parse_json_object(raw_text: str) -> Optional[dict]:
-    """Parse a JSON object from model output, tolerating fenced blocks or outer prose."""
+    """Parse a JSON object from model output, tolerating think tags, fenced blocks, or outer prose."""
     if not raw_text:
         return None
-    cleaned = raw_text.strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -78,16 +78,17 @@ def call_voo_llm(
     temperature: float = 0.6,
     max_tokens: int = 1000,
     use_web_search: Optional[bool] = None,
+    primary_provider: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
     """
-    Call xAI Grok (Responses API with JSON mode) as primary or NVIDIA NIM fallback.
+    Call xAI Grok (Responses API with JSON mode) or NVIDIA NIM.
 
-    Uses VOO_PRIMARY_PROVIDER (default 'grok') rather than legacy VOO_LLM_PROVIDER so
-    support settings cannot silently divert Voo calls away from Grok.
+    Uses `primary_provider` override when supplied (e.g. 'nvidia'), otherwise falls
+    back to VOO_PRIMARY_PROVIDER (default 'grok').
     """
     nvidia_key = os.getenv("NVIDIA_API_KEY")
     xai_key = os.getenv("XAI_API_KEY")
-    primary_provider = os.getenv("VOO_PRIMARY_PROVIDER", "grok").strip().lower()
+    resolved_provider = (primary_provider or os.getenv("VOO_PRIMARY_PROVIDER", "grok")).strip().lower()
 
     from openai import OpenAI
 
@@ -154,7 +155,7 @@ def call_voo_llm(
                 return content, model_name
         return None, None
 
-    order = [_call_nvidia, _call_grok] if primary_provider == "nvidia" else [_call_grok, _call_nvidia]
+    order = [_call_nvidia, _call_grok] if resolved_provider == "nvidia" else [_call_grok, _call_nvidia]
 
     for call_fn in order:
         try:

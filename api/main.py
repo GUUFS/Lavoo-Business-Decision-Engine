@@ -1062,6 +1062,41 @@ async def run_scheduled_voo_bot_job():
             logger.error("[voo-bot-job] error: %s", exc)
 
 
+def _run_weekly_buildroom_insight_once():
+    """Ensure the current ISO week's Build Room sidebar insight exists in DB (idempotent)."""
+    from database.pg_connections import SessionLocal
+    from decision_engine.build_room_weekly_insight import get_or_generate_weekly_insight
+
+    with SessionLocal() as db:
+        return get_or_generate_weekly_insight(
+            db=db,
+            force_refresh=False,
+            background_tasks=None,
+            read_only_if_missing=False,
+        )
+
+
+async def run_weekly_buildroom_insight_job():
+    """
+    Runs 45s after startup and then every 6 hours inside FastAPI.
+    Idempotent per ISO week: uses NVIDIA NIM to generate Monday's Build Room insight
+    proactively so no extra external cron job is required.
+    """
+    await asyncio.sleep(45)
+    while True:
+        try:
+            result = await asyncio.to_thread(_run_weekly_buildroom_insight_once)
+            logger.info(
+                "[weekly-buildroom-job] week=%s source=%s cached=%s",
+                (result or {}).get("week_key"),
+                (result or {}).get("source"),
+                (result or {}).get("cached"),
+            )
+        except Exception as exc:
+            logger.error("[weekly-buildroom-job] error: %s", exc)
+        await asyncio.sleep(6 * 60 * 60)
+
+
 async def run_flutterwave_payout_reconcile_job():
     """
     Runs every 2 minutes. A Flutterwave transfer being accepted doesn't mean
@@ -1932,6 +1967,7 @@ async def startup_event():
     watch_job("New alert notifications", run_new_alert_notifications_job())
     watch_job("Scheduled reflections", run_scheduled_reflections_job())
     watch_job("Voo bot posts", run_scheduled_voo_bot_job())
+    watch_job("Weekly Build Room insight", run_weekly_buildroom_insight_job())
     watch_job("Micromodel teacher", run_clarity_teacher_job())
     watch_job("Tool discovery", run_tool_discovery_job())
     watch_job("Micromodel exam", run_micromodel_exam_job())

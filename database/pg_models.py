@@ -2494,6 +2494,26 @@ class FounderInsightCard(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class BuildRoomWeeklyInsight(Base):
+    __tablename__ = "build_room_weekly_insights"
+
+    id = Column(Integer, primary_key=True, index=True)
+    week_key = Column(String(16), unique=True, index=True, nullable=False)
+    insight_text = Column(Text, nullable=False)
+    highlight_phrase = Column(String(120), nullable=True)
+    angle = Column(String(60), nullable=False, default="reflections_momentum")
+    cta_label = Column(String(60), nullable=False, default="Add Reflection")
+    cta_topic = Column(String(60), nullable=False, default="reflections")
+    supporting_stat_note = Column(Text, nullable=True)
+    evidence_snapshot = Column(JSON, nullable=True)
+    model_used = Column(String(120), nullable=True)
+    source = Column(String(30), nullable=False, default="nvidia")
+    window_days = Column(Integer, nullable=False, default=7)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class CommunityActivity(Base):
     __tablename__ = "community_activities"
     id = Column(Integer, primary_key=True, index=True)
