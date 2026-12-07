@@ -838,6 +838,11 @@ PICTURE_TRIES = (
     ("grok-4-1-fast-non-reasoning", 60),
     ("grok-4-1-fast-reasoning", 150),
 )
+# A picture still not back after this many seconds gets a second copy of the
+# request (the 2nd fast try starts alongside the 1st); whichever answers
+# first is used. Most pictures take 10-15 s, so only the slow ones (30 s+)
+# cost an extra call.
+PICTURE_SECOND_COPY_SECONDS = 25
 # Longest wait for one document (read on the server, no model).
 DOCUMENT_READ_SECONDS = 60
 # Files read at the same time (more wait for a free reader).
@@ -882,17 +887,49 @@ async def _read_uploads(business_goal: str, uploads: List[tuple], on_progress=No
         """Run one blocking read in the file readers, with a time limit."""
         return await asyncio.wait_for(loop.run_in_executor(FILE_READERS, work, *args), seconds)
 
+    async def _try_picture(data, name, attempt, model, seconds):
+        """One try at one picture: its result, or an error saying why it failed."""
+        try:
+            result = await _in_reader(seconds, handler.read_picture, data, name, business_goal, model)
+        except Exception as exc:  # too slow, or the call itself failed
+            raise RuntimeError(f"try {attempt} of {len(PICTURE_TRIES)} failed ({exc!r})") from exc
+        if result.get("success") and result.get("text"):
+            return result
+        raise RuntimeError(f"try {attempt} of {len(PICTURE_TRIES)} failed ({result.get('error') or 'no text'})")
+
     async def _read_picture(data, name):
-        """One picture, tried up to 3 times; the result or an 'unreadable' note."""
-        for attempt, (model, seconds) in enumerate(PICTURE_TRIES, 1):
-            try:
-                result = await _in_reader(seconds, handler.read_picture, data, name, business_goal, model)
-                if result.get("success") and result.get("text"):
-                    return result
-                problem = result.get("error") or "no text"
-            except Exception as exc:  # too slow, or the call itself failed
-                problem = repr(exc)
-            logger.warning(f"Picture {name}: try {attempt} of {len(PICTURE_TRIES)} failed ({problem})")
+        """
+        One picture, tried up to 3 times; the result or an 'unreadable' note.
+
+        The next try starts as soon as a try fails. The 2nd try also starts
+        if the 1st is still running after PICTURE_SECOND_COPY_SECONDS: both
+        then run and the first good answer wins. The last try (the careful
+        model) starts only once every earlier try has failed.
+        """
+        running = set()
+        for index, (model, seconds) in enumerate(PICTURE_TRIES):
+            # 1. Start this try (earlier ones may still be running).
+            running.add(asyncio.create_task(_try_picture(data, name, index + 1, model, seconds)))
+            # 2. Only a try with another fast try after it may be joined by a
+            #    second copy; otherwise wait for everything still running.
+            second_copy_allowed = index < len(PICTURE_TRIES) - 2
+            wait_limit = PICTURE_SECOND_COPY_SECONDS if second_copy_allowed else None
+            while running:
+                finished, running = await asyncio.wait(running, timeout=wait_limit,
+                                                       return_when=asyncio.FIRST_COMPLETED)
+                # 3. A good answer: use it, and stop the copies still running.
+                for task in finished:
+                    if task.exception() is None:
+                        for other in running:
+                            other.cancel()
+                        return task.result()
+                    logger.warning(f"Picture {name}: {task.exception()}")
+                # 4. Still nothing after the wait: start the next try alongside.
+                if not finished:
+                    break
+                # 5. This try failed: move on to the next try.
+                if second_copy_allowed:
+                    break
         return {"success": False, "unreadable": True, "text": "", "metadata": {"filename": name}}
 
     async def _read_document(data, name):
@@ -928,6 +965,25 @@ async def _read_uploads(business_goal: str, uploads: List[tuple], on_progress=No
         return business_goal
     combined = handler._combine_context(business_goal, found)
     return f"{business_goal}\n\n[Additional Context from Uploaded Files]:\n{combined}".strip()
+
+
+def plan_preview(preview: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The small "preview" event for the Decision Engine page, made from the
+    analyzer's early preview: the main problem's title and each plan's title
+    and first step (the full result, with tools and roadmap, follows).
+    """
+    # 1. The main problem's title.
+    problem = (preview.get("primary_bottleneck") or {}).get("title") or ""
+    # 2. Each plan's title and its first "What to do" step.
+    plans = []
+    for plan in preview.get("action_plans") or []:
+        steps = plan.get("what_to_do") or []
+        first = steps[0] if steps else ""
+        if isinstance(first, dict):  # a step can be {"step": "..."} as well as text
+            first = first.get("step") or first.get("text") or ""
+        plans.append({"title": plan.get("title") or "", "first_step": str(first)})
+    return {"problem": problem, "plans": plans}
 
 
 # Sent first on every stream: an empty 2 KB comment. Some mobile-network
@@ -1103,6 +1159,11 @@ async def analyze_business_goal_stream(
     async def _progress_callback(pct: int, msg: str):
         await queue.put({"type": "progress", "pct": pct, "msg": msg})
 
+    async def _preview_callback(preview: Dict[str, Any]):
+        """The problem and the plans' first steps, as soon as the plans are
+        written: the page shows them while the tools and roadmap finish."""
+        await queue.put({"type": "preview", **plan_preview(preview)})
+
     async def _run_analysis():
         try:
             # 1. Read the business's page and the uploaded files, all at the
@@ -1137,6 +1198,7 @@ async def analyze_business_goal_stream(
                 user_query=goal,
                 user_id=user_id,
                 progress_callback=_progress_callback,
+                preview_callback=_preview_callback,
                 founder_context=founder_context,
                 based_on=based_on_line(found_link, len(uploads)),
             )

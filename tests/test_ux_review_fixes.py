@@ -186,6 +186,42 @@ def test_stage3_writes_each_plan_at_the_same_time(monkeypatch):
     assert "- Call ten past clients" in next(p for p in prompts if "WRITE PLAN #1" in p)
 
 
+def test_the_decision_engine_page_gets_the_plans_before_the_result(db):
+    """The problem and each plan's first step are sent as soon as the plans are
+    written, before the tools and roadmap (the full result) are ready."""
+    from api.routes.decision_engine.analyzer import analyze_business_goal_stream, plan_preview
+    from tests.test_checkup_limits import json_request, make_subscriber
+
+    class PreviewFirst:
+        """Sends the early preview, then the full result."""
+        async def analyze(self, **kwargs):
+            await kwargs["preview_callback"]({
+                "primary_bottleneck": {"title": "No repeat buyers"},
+                "action_plans": [{"title": "Win back old buyers", "what_to_do": ["Text last month's buyers", "Hidden"]},
+                                 {"title": "Add a loyalty card", "what_to_do": [{"step": "Print 50 cards"}]}]})
+            return {"data": {"analysis_id": 4343, "recommended_tool_stacks": []}}
+
+    async def go():
+        with patch("decision_engine.agentic_analyzer.create_analyzer", return_value=PreviewFirst()), \
+             patch("decision_engine.founder_context.build_founder_context", return_value=""), \
+             patch("decision_engine.tool_discovery.discover_tools_for_analysis", new=AsyncMock()):
+            response = await analyze_business_goal_stream(
+                json_request("How do I get my cake buyers to come back?"), BackgroundTasks(),
+                make_subscriber(db, "pro"), db)
+            return [chunk async for chunk in response.body_iterator]
+
+    events = [(c.split("\n")[0].removeprefix("event: "), json.loads(c.split("\n")[1].removeprefix("data: ")))
+              for c in asyncio.run(go()) if c.startswith("event:")]
+    names = [name for name, _ in events]
+    # 1. The preview comes before the result.
+    assert names.index("preview") < names.index("result")
+    # 2. It holds the problem and each plan's first step only (text or {"step": ...}).
+    assert dict(events)["preview"] == {"problem": "No repeat buyers", "plans": [
+        {"title": "Win back old buyers", "first_step": "Text last month's buyers"},
+        {"title": "Add a loyalty card", "first_step": "Print 50 cards"}]}
+    assert plan_preview({}) == {"problem": "", "plans": []}
+
+
 # ── 5. The Build Room feed ────────────────────────────────────────────────────
 
 def test_later_feed_pages_do_not_repeat_the_cards(db):

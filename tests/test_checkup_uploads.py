@@ -85,6 +85,19 @@ def test_a_picture_that_never_reads_gets_3_tries_and_is_named(monkeypatch):
     assert "broken.png" in goal and "could not be read" in goal
 
 
+def test_a_slow_picture_gets_a_second_copy_and_the_first_answer_wins(monkeypatch):
+    # 1. slow.png's first try hangs 3 s (inside its 10 s limit); a second
+    #    copy is sent after 0.5 s (25 s in real use).
+    monkeypatch.setattr(analyzer_route, "PICTURE_SECOND_COPY_SECONDS", 0.5)
+    uploads = [(b"x", "slow.png", "image")]
+    goal, took = read_with_fake_vision(monkeypatch, uploads, tries=(("fast", 10), ("fast", 10), ("careful", 10)))
+    # 2. The second copy answered at about 1 s, without waiting for the first,
+    #    and the careful model was never needed.
+    assert "seen slow.png" in goal
+    assert took < 2
+    assert [m for n, m in FakeVision.tries if n == "slow.png"] == ["fast", "fast"]
+
+
 def test_many_pictures_are_all_kept(monkeypatch):
     # 1. 30 pictures with long answers (3,000 characters each, 90,000 in all,
     #    over the 50,000 limit): the old way cut off the last ones.
