@@ -33,6 +33,7 @@ INSIGHTS_INTERVAL_SECONDS    = 4 * 60 * 60   # 4 hours
 CLEANUP_INTERVAL_SECONDS     = 24 * 60 * 60  # 24 hours
 SUBSCRIPTION_INTERVAL_SECONDS = 12 * 60 * 60  # 12 hours
 OVERDUE_MISSIONS_INTERVAL_SECONDS = 2 * 60 * 60  # 2 hours
+WEEKLY_BUILDROOM_INTERVAL_SECONDS = 6 * 60 * 60  # 6 hours (idempotent per ISO week)
 
 # cron_insights.py lives in cron/, not scripts/
 CRON_DIR = Path(__file__).parent
@@ -109,6 +110,17 @@ async def run_overdue_missions_loop():
         await asyncio.sleep(OVERDUE_MISSIONS_INTERVAL_SECONDS)
 
 
+async def run_weekly_buildroom_loop():
+    weekly_script = CRON_DIR / "insights" / "weekly_buildroom_insight.py"
+    while True:
+        try:
+            await asyncio.get_event_loop().run_in_executor(None, _run_script_at, weekly_script)
+        except Exception as exc:
+            logger.error(f"Weekly Build Room insight job error: {exc}", exc_info=True)
+        logger.info(f"Next Weekly Build Room insight check in {WEEKLY_BUILDROOM_INTERVAL_SECONDS // 3600}h")
+        await asyncio.sleep(WEEKLY_BUILDROOM_INTERVAL_SECONDS)
+
+
 async def main():
     logger.info("=" * 60)
     logger.info(f"Lavoo Cron Runner starting — {datetime.now().isoformat()}")
@@ -116,6 +128,7 @@ async def main():
     logger.info(f"  Cleanup             : every {CLEANUP_INTERVAL_SECONDS // 3600}h")
     logger.info(f"  Subscription Expiry : every {SUBSCRIPTION_INTERVAL_SECONDS // 3600}h")
     logger.info(f"  Overdue Missions    : every {OVERDUE_MISSIONS_INTERVAL_SECONDS // 3600}h")
+    logger.info(f"  Weekly Build Room   : every {WEEKLY_BUILDROOM_INTERVAL_SECONDS // 3600}h (weekly idempotent)")
     logger.info("=" * 60)
 
     logger.info("Running initial pass of all jobs...")
@@ -124,6 +137,8 @@ async def main():
     expiry_script = CRON_DIR / "subscriptions" / "subscription_expiry.py"
     await asyncio.get_event_loop().run_in_executor(None, _run_script_at, expiry_script)
     await asyncio.get_event_loop().run_in_executor(None, _run_script, "cron_overdue_missions.py")
+    weekly_script = CRON_DIR / "insights" / "weekly_buildroom_insight.py"
+    await asyncio.get_event_loop().run_in_executor(None, _run_script_at, weekly_script)
     logger.info("Initial pass complete. Entering scheduled loop.")
 
     await asyncio.gather(
@@ -131,6 +146,7 @@ async def main():
         run_cleanup_loop(),
         run_subscription_expiry_loop(),
         run_overdue_missions_loop(),
+        run_weekly_buildroom_loop(),
     )
 
 
