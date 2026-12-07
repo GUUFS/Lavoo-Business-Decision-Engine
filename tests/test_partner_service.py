@@ -9,6 +9,7 @@ Partners (subscriptions/partner_service.py, set on the admin Permissions page):
     free Premium ends, and resumed if partner status is removed early.
 Also: new users get 3 free days (BetaService.get_grace_period_days).
 """
+from tests.handler_call import run_handler
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -194,7 +195,7 @@ def test_admin_permissions_list_shows_a_partner_as_premium(db):
 
     from api.routes.admin.permissions import get_users_for_permissions
     partner = _partner(db, name="Listed Partner")
-    listing = asyncio.run(get_users_for_permissions(limit=10, page=1, search=partner.email, role="",
+    listing = run_handler(get_users_for_permissions(limit=10, page=1, search=partner.email, role="",
                                                     current_user=None, db=db))
     row = listing["users"][0]
     assert row["subscription_status"] == "active" and row["plan_tier"] == "premium"

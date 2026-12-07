@@ -42,7 +42,7 @@ def _format_notification(n: UserNotification) -> dict:
 
 
 @router.get("")
-async def get_notifications(
+def get_notifications(
     page: int = 1,
     limit: int = 10,
     current_user: User = Depends(get_current_user),
@@ -77,7 +77,7 @@ async def get_notifications(
 
 
 @router.post("/read-all")
-async def mark_all_as_read(
+def mark_all_as_read(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -91,7 +91,7 @@ async def mark_all_as_read(
 
 
 @router.post("/{notification_id}/read")
-async def mark_as_read(
+def mark_as_read(
     notification_id: str,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),

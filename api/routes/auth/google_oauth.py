@@ -64,7 +64,7 @@ GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 
 
 @router.get("/login")
-async def google_login(
+def google_login(
     ref: Optional[str] = Query(None),
     utm_source: Optional[str] = Query(None),
     utm_campaign: Optional[str] = Query(None),

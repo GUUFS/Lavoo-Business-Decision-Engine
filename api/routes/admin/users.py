@@ -116,7 +116,7 @@ def is_user_inactive(user: User) -> bool:
 
 # ── /stats must be declared before /{user_id} to avoid route shadowing ───────
 @router.get("/stats")
-async def get_user_stats(
+def get_user_stats(
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -163,7 +163,7 @@ async def get_user_stats(
 
 
 @router.get("/acquisition/funnel")
-async def get_acquisition_funnel(
+def get_acquisition_funnel(
     days: int = Query(30, ge=1, le=365),
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
@@ -248,7 +248,7 @@ async def get_acquisition_funnel(
 
 # ── List route (empty string = /control/users) ────────────────────────────────
 @router.get("")
-async def get_users(
+def get_users(
     limit: int = 10,
     page: int = 1,
     search: str = None,
@@ -371,7 +371,7 @@ async def get_users(
 
 # ── Dynamic route AFTER static routes (/stats must not be shadowed) ───────────
 @router.get("/{user_id}")
-async def get_user_details(
+def get_user_details(
     user_id: int,
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
@@ -461,7 +461,7 @@ async def get_user_details(
 
 
 @router.patch("/{user_id}/status")
-async def update_user_status(
+def update_user_status(
     user_id: int,
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
@@ -496,7 +496,7 @@ async def update_user_status(
 
 
 @router.post("/generate-referral-codes")
-async def generate_missing_referral_codes(
+def generate_missing_referral_codes(
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -530,7 +530,7 @@ async def generate_missing_referral_codes(
 
 
 @router.post("/sync-subscriptions")
-async def sync_subscription_statuses(
+def sync_subscription_statuses(
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -686,7 +686,7 @@ def _delete_user_completely(db: Session, user_id: int) -> dict:
 
 
 @router.delete("/{user_id}")
-async def delete_user(
+def delete_user(
     user_id: int,
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
@@ -710,7 +710,7 @@ async def delete_user(
 
 
 @router.post("/delete-bulk")
-async def delete_users_bulk(
+def delete_users_bulk(
     payload: dict,
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),

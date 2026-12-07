@@ -374,7 +374,7 @@ def _keep_edit_date(signal) -> None:
 # ---------------------------------------------------------------------------
 
 @router.get("")
-async def list_signals(
+def list_signals(
     response: Response,
     page:     int           = Query(default=1, ge=1),
     limit:    int           = Query(default=10, ge=1, le=50),
@@ -446,7 +446,7 @@ async def list_signals(
 
 
 @router.get("/validate-slug")
-async def validate_slug(
+def validate_slug(
     slug:         str           = Query(..., min_length=1),
     exclude_id:   Optional[int] = Query(default=None),
     db:           Session       = Depends(get_db),
@@ -480,7 +480,7 @@ async def validate_slug(
 
 
 @router.get("/{identifier}")
-async def get_signal(
+def get_signal(
     identifier: str,
     response: Response,
     db:   Session = Depends(get_db),
@@ -526,7 +526,7 @@ async def get_signal(
 
 
 @router.get("/{signal_id}/slug")
-async def get_signal_slug(signal_id: int, db: Session = Depends(get_db)):
+def get_signal_slug(signal_id: int, db: Session = Depends(get_db)):
     """A published post's current slug, and nothing else. The main app's
     middleware asks this to send old addresses to the current one with a 301
     and missing posts to a 404 (lavoo_main_app/lib/public-routes.ts). Fast,
@@ -538,7 +538,7 @@ async def get_signal_slug(signal_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{signal_id}/cover")
-async def get_signal_cover(signal_id: int, db: Session = Depends(get_db)):
+def get_signal_cover(signal_id: int, db: Session = Depends(get_db)):
     """A published post's uploaded cover picture, as a picture file the
     browser can cache (the link carries the edit time, so a cache of a day
     is safe)."""
@@ -564,7 +564,7 @@ async def get_signal_cover(signal_id: int, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @router.post("", status_code=201)
-async def create_signal(
+def create_signal(
     payload:      SignalCreate,
     current_user: User    = Depends(get_current_user),
     db:           Session = Depends(get_db),
@@ -623,7 +623,7 @@ async def create_signal(
 
 
 @router.patch("/{signal_id}")
-async def update_signal(
+def update_signal(
     signal_id:    int,
     payload:      SignalUpdate,
     current_user: User    = Depends(get_current_user),
@@ -710,7 +710,7 @@ async def update_signal(
 
 
 @router.delete("/{signal_id}", status_code=200)
-async def delete_signal(
+def delete_signal(
     signal_id:    int,
     permanent:    bool = Query(default=True),
     current_user: User    = Depends(get_current_user),
@@ -751,7 +751,7 @@ async def delete_signal(
 # ---------------------------------------------------------------------------
 
 @router.post("/{signal_id}/like")
-async def toggle_like(
+def toggle_like(
     signal_id:    int,
     current_user: User    = Depends(get_current_user),
     db:           Session = Depends(get_db),
@@ -837,7 +837,7 @@ async def toggle_like(
 # ---------------------------------------------------------------------------
 
 @router.get("/{signal_id}/comments")
-async def list_comments(
+def list_comments(
     signal_id: int,
     response:  Response,
     page:      int = Query(default=1, ge=1),
@@ -889,7 +889,7 @@ async def list_comments(
 
 
 @router.post("/{signal_id}/comments", status_code=201)
-async def create_comment(
+def create_comment(
     signal_id:    int,
     payload:      SignalCommentCreate,
     current_user: User    = Depends(get_current_user),
@@ -956,7 +956,7 @@ async def create_comment(
 
 
 @router.patch("/{signal_id}/comments/{comment_id}")
-async def update_comment(
+def update_comment(
     signal_id:    int,
     comment_id:   int,
     payload:      SignalCommentUpdate,
@@ -998,7 +998,7 @@ async def update_comment(
 
 
 @router.delete("/{signal_id}/comments/{comment_id}", status_code=200)
-async def delete_comment(
+def delete_comment(
     signal_id:    int,
     comment_id:   int,
     current_user: User    = Depends(get_current_user),
@@ -1073,7 +1073,7 @@ async def delete_comment(
 # ---------------------------------------------------------------------------
 
 @router.get("/manage/all")
-async def list_all_signals_for_moderator(
+def list_all_signals_for_moderator(
     response: Response,
     page:   int           = Query(default=1, ge=1),
     limit:  int           = Query(default=10, ge=1, le=50),
@@ -1119,7 +1119,7 @@ async def list_all_signals_for_moderator(
 
 
 @router.get("/manage/{signal_id}")
-async def get_signal_for_edit(
+def get_signal_for_edit(
     signal_id:    int,
     response:     Response,
     current_user: User    = Depends(get_current_user),
@@ -1158,7 +1158,7 @@ async def get_signal_for_edit(
 
 
 @router.patch("/manage/{signal_id}/feature")
-async def toggle_featured(
+def toggle_featured(
     signal_id:    int,
     replace_id:   Optional[int] = Query(
         default=None,
@@ -1209,7 +1209,7 @@ async def toggle_featured(
 
 
 @router.patch("/manage/{signal_id}/pin")
-async def toggle_pinned(
+def toggle_pinned(
     signal_id:    int,
     replace_id:   Optional[int] = Query(
         default=None,

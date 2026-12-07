@@ -473,6 +473,7 @@ class BusinessAnalysis(Base):
     execution_roadmap = Column(JSON, nullable=True)  # [{phase, days, title, tasks}]
     roadmap_task_summaries = Column(JSON, nullable=True)  # {task_frontend_id: word-capped summary} — reflection post titles, computed once and cached here
     exclusions_note = Column(Text, nullable=True)  # What was excluded and why
+    based_on = Column(Text, nullable=True)  # "Based on: what you told us and your website (example.com)", shown on the result
     motivational_quote = Column(Text, nullable=True)  # LLM-generated quote
 
     # Admin Monitoring Fields
@@ -1257,6 +1258,9 @@ class GuestCheckup(Base):
     utm_campaign = Column(String(150), nullable=True)
     claimed_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     claimed_at = Column(DateTime(timezone=True), nullable=True)
+    # "Email me my check-up": the address it went to, and how often (at most 3).
+    contact_email = Column(String(255), nullable=True)
+    emailed_count = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 

@@ -60,7 +60,7 @@ class ContactInquiryItem(BaseModel):
 # ─── Endpoints ────────────────────────────────────────────────────────────────
 
 @router.post("/contact", response_model=ContactFormResponse, status_code=status.HTTP_200_OK)
-async def submit_contact_form(
+def submit_contact_form(
     payload: ContactFormRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db)
@@ -135,7 +135,7 @@ async def submit_contact_form(
 
 
 @router.get("/contact/inquiries", response_model=List[ContactInquiryItem])
-async def list_contact_inquiries(
+def list_contact_inquiries(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
     status_filter: Optional[str] = Query(None, alias="status"),

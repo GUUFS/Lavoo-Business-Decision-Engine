@@ -78,7 +78,7 @@ def _user_summary(user: "User | None") -> dict:
 
 
 @router.get("/review")
-async def get_fraud_review(
+def get_fraud_review(
     current_user: User = Depends(admin_required),
     db: Session = Depends(get_db),
 ):

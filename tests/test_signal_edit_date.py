@@ -3,6 +3,7 @@ A Signal post's updated_at means "last edited" (the sitemap sends it to
 Google as the post's lastmod). Reading a post bumps its view counter; that
 must not move updated_at (api/routes/signals/signals.py, _keep_edit_date).
 """
+from tests.handler_call import run_handler
 import asyncio
 from datetime import UTC, datetime
 
@@ -25,7 +26,7 @@ def test_reading_a_post_keeps_its_edit_date(db):
     db.flush()
     # 2. Someone reads it twice.
     for _ in range(2):
-        asyncio.run(get_signal(str(post.id), Response(), db, None))
+        run_handler(get_signal(str(post.id), Response(), db, None))
     db.refresh(post)
     # 3. Two views counted; the edit date has not moved.
     assert post.view_count == 2
@@ -48,13 +49,13 @@ def test_public_posts_link_to_their_cover_instead_of_sending_it(db):
     db.add(post)
     db.flush()
     # 2. The public list: no picture data, a link to it instead.
-    listed = asyncio.run(list_signals(Response(), page=1, limit=50, category=None, tag=None, featured=None,
+    listed = run_handler(list_signals(Response(), page=1, limit=50, category=None, tag=None, featured=None,
                                       pinned=None, search=None, db=db))
     mine = next(s for s in listed["signals"] if s["id"] == post.id)
     assert mine["cover_image_data"] is None
     assert mine["cover_image_url"].endswith(f"/api/signals/{post.id}/cover?v={int(EDITED.timestamp())}")
     # 3. The link gives the picture itself.
-    cover = asyncio.run(get_signal_cover(post.id, db))
+    cover = run_handler(get_signal_cover(post.id, db))
     assert cover.body == picture and cover.media_type == "image/png"
 
 
@@ -69,9 +70,9 @@ def test_the_slug_lookup_is_light_and_does_not_count_a_view(db):
                   status="published", published_at=EDITED, updated_at=EDITED, view_count=0)
     db.add(post)
     db.flush()
-    assert asyncio.run(get_signal_slug(post.id, db)) == {"id": post.id, "slug": "slug-test"}
+    assert run_handler(get_signal_slug(post.id, db)) == {"id": post.id, "slug": "slug-test"}
     db.refresh(post)
     assert post.view_count == 0
     # The public post leaves out a picture stored inside the account.
-    public = asyncio.run(get_signal(str(post.id), Response(), db, None))
+    public = run_handler(get_signal(str(post.id), Response(), db, None))
     assert public["author"]["avatar_url"] is None

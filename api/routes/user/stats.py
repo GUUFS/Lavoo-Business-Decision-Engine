@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/user", tags=["User Stats"])
 
 
 @router.get("/stats")
-async def get_user_stats(
+def get_user_stats(
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -458,7 +458,7 @@ def _compute_badges(
 
 
 @router.get("/progress")
-async def get_user_progress(
+def get_user_progress(
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):

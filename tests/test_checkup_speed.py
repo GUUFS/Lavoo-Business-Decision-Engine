@@ -175,7 +175,8 @@ def test_the_page_gets_the_early_teaser_once(db):
     assert teaser["secondary_problems"][0]["title"] == "No CRM"
     assert teaser["action_plan_titles"] == ["Reply within an hour"]
     assert teaser["locked"]["missions"] == 2
-    assert "Hidden step" not in json.dumps(results[0])
+    # The first step of each plan is shown (owner's decision, 7 December 2026).
+    assert teaser["action_plan_previews"][0]["first_step"] == "Hidden step"
     assert guest_checkup.find(db, results[0]["token"]).status == "completed"
 
 

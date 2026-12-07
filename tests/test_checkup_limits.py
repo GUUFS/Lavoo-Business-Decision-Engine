@@ -208,13 +208,13 @@ def test_non_streaming_endpoint_is_limited_too(db):
         return asyncio.run(go())
 
     with pytest.raises(HTTPException) as failed:
-        call("First try", fail=True)
+        call("First try at growing my shop", fail=True)
     assert failed.value.status_code == 500
     assert checkup_allowance(db, user)["remaining"] == 1   # failure given back
 
-    assert call("Second try")["success"] is True
+    assert call("Second try at growing my shop")["success"] is True
     with pytest.raises(HTTPException) as refused:
-        call("Third try")
+        call("Third try at growing my shop")
     assert refused.value.status_code == 429                 # not turned into a 500
 
 
