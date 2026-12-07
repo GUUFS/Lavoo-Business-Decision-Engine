@@ -1,4 +1,5 @@
 
+import asyncio
 import os
 import re
 import json
@@ -15,7 +16,11 @@ from livekit.api import AccessToken, VideoGrants
 from api.routes.auth.login import SECRET_KEY, ALGORITHM, get_current_user
 from database.pg_connections import get_db
 from database.pg_models import User, Ticket, TicketMessage, TicketCreate, MessageCreate, TicketResponse, MessageResponse, UserNotification
-from api.routes.support.ai_support import async_process_ticket_support_ai
+from api.routes.support.ai_support import (
+    LAVOO_KNOWLEDGE_BASE,
+    _classify_support_sensitivity,
+    async_process_ticket_support_ai,
+)
 
 
 def get_current_user_optional(
@@ -1057,7 +1062,7 @@ async def resolve_all_user_tickets(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# ── LiveKit Real-Time Voice Support Endpoints ─────────────────────────────────
+# ── Voice Support Endpoints (Browser Voice Chat + Optional LiveKit Token) ──────
 
 class VoiceTokenRequest(BaseModel):
     ticket_id: Optional[int] = None
@@ -1066,6 +1071,7 @@ class VoiceTokenRequest(BaseModel):
 class VoiceTranscriptRequest(BaseModel):
     ticket_id: int
     transcript: str
+    duration_seconds: Optional[int] = None
 
 @router.post("/voice/token")
 async def get_voice_room_token(
@@ -1073,14 +1079,14 @@ async def get_voice_room_token(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Generate a secure LiveKit JWT access token for real-time voice support.
+    Generate a LiveKit JWT access token when LiveKit Cloud credentials are configured.
     """
-    livekit_url = os.getenv("LIVEKIT_URL", "wss://car-service-provider-3lj5cuhr.livekit.cloud")
-    livekit_api_key = os.getenv("LIVEKIT_API_KEY", "APIeLDUXJAVzbFq")
-    livekit_api_secret = os.getenv("LIVEKIT_API_SECRET", "uyExBRIXqf9D2euQfZl3UKeZIUcIoewVq5nsqHNSthqH")
+    livekit_url = os.getenv("LIVEKIT_URL", "").strip()
+    livekit_api_key = os.getenv("LIVEKIT_API_KEY", "").strip()
+    livekit_api_secret = os.getenv("LIVEKIT_API_SECRET", "").strip()
 
-    if not livekit_api_key or not livekit_api_secret:
-        raise HTTPException(status_code=500, detail="LiveKit credentials are not configured.")
+    if not livekit_url or not livekit_api_key or not livekit_api_secret:
+        raise HTTPException(status_code=503, detail="LiveKit voice room credentials are not configured.")
 
     room_name = payload.room_name or (f"support-ticket-{payload.ticket_id}" if payload.ticket_id else f"support-user-{current_user.id}")
     participant_identity = f"user-{current_user.id}"
@@ -1111,27 +1117,32 @@ async def get_voice_room_token(
 async def save_voice_transcript(
     payload: VoiceTranscriptRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """
-    Save the transcript of a completed voice call to the active support ticket.
+    Save the completed voice call transcript once to the authenticated owner's support ticket.
     """
-    if not payload.transcript or not payload.transcript.strip():
+    clean_transcript = (payload.transcript or "").strip()
+    if not clean_transcript:
         return {"status": "skipped", "message": "Empty transcript"}
 
     ticket = db.query(Ticket).filter(Ticket.id == payload.ticket_id).first()
     if not ticket:
         raise HTTPException(status_code=404, detail="Ticket not found")
 
-    if current_user and ticket.user_id != current_user.id and current_user.role != "admin":
+    if ticket.user_id != current_user.id and not getattr(current_user, "is_admin", False) and current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Not authorized to update this ticket")
 
-    formatted_message = f"🎙️ [Voice Support Call Transcript]\n\n{payload.transcript.strip()}"
+    duration_line = ""
+    if payload.duration_seconds is not None and payload.duration_seconds > 0:
+        mins, secs = divmod(int(payload.duration_seconds), 60)
+        duration_line = f"Duration: {mins:02d}:{secs:02d}\n"
 
-    sender_uid = current_user.id if current_user else ticket.user_id
+    formatted_message = f"🎙️ [Voice Support Call Transcript]\n{duration_line}\n{clean_transcript}"
+
     new_msg = TicketMessage(
         ticket_id=payload.ticket_id,
-        sender_id=sender_uid,
+        sender_id=current_user.id,
         sender_role="system",
         message=formatted_message,
         is_read=True,
@@ -1142,7 +1153,6 @@ async def save_voice_transcript(
     db.commit()
     db.refresh(new_msg)
 
-    # Broadcast via WebSocket & personal notification so chat updates immediately
     msg_payload = {
         "id": new_msg.id,
         "ticket_id": new_msg.ticket_id,
@@ -1163,7 +1173,7 @@ async def save_voice_transcript(
         "payload": msg_payload
     }), ticket.user_id)
 
-    return {"status": "success", "message_id": new_msg.id}
+    return {"status": "success", "message_id": new_msg.id, "ticket_id": ticket.id}
 
 
 class VoiceChatRequest(BaseModel):
@@ -1171,159 +1181,159 @@ class VoiceChatRequest(BaseModel):
     user_speech: str
     conversation_history: Optional[List[Dict[str, str]]] = []
 
+
+def _clean_voice_reply_text(raw_text: str) -> str:
+    """Strip reasoning tags, markdown artifacts, and em/en dashes for natural TTS output."""
+    text = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.DOTALL).strip()
+    text = text.replace("\u2014", ", ").replace("\u2013", ", ")
+    text = re.sub(r"[*#`_]", "", text)
+    return " ".join(text.split()).strip()
+
+
+def _generate_voice_reply(messages: List[Dict[str, str]], is_sensitive: bool) -> str:
+    """Generate a concise spoken-ready response using NVIDIA NIM first, then Grok fallback."""
+    nvidia_api_key = os.getenv("NVIDIA_API_KEY", "").strip()
+    grok_api_key = os.getenv("XAI_API_KEY", "").strip()
+
+    from openai import OpenAI
+
+    ai_reply_text = ""
+    if nvidia_api_key:
+        try:
+            client = OpenAI(
+                base_url="https://integrate.api.nvidia.com/v1",
+                api_key=nvidia_api_key,
+                timeout=14.0,
+            )
+            model_name = (
+                os.getenv("CUSTOMER_SERVICE_VOICE_NVIDIA_MODEL")
+                or os.getenv("CUSTOMER_SERVICE_NVIDIA_MODEL")
+                or os.getenv("VOO_NVIDIA_MODEL")
+                or "nvidia/nemotron-3-ultra-550b-a55b"
+            ).strip()
+            completion = client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=0.6,
+                max_tokens=900,
+            )
+            if completion and completion.choices:
+                ai_reply_text = _clean_voice_reply_text(completion.choices[0].message.content or "")
+        except Exception as exc:
+            print(f"NVIDIA voice call error: {exc}")
+
+    if not ai_reply_text and grok_api_key:
+        try:
+            client = OpenAI(
+                base_url="https://api.x.ai/v1",
+                api_key=grok_api_key,
+                timeout=14.0,
+            )
+            model_name = os.getenv("CUSTOMER_SERVICE_GROK_MODEL", "grok-4-1-fast-reasoning").strip()
+            completion = client.chat.completions.create(
+                model=model_name,
+                messages=messages,
+                temperature=0.6,
+                max_tokens=900,
+            )
+            if completion and completion.choices:
+                ai_reply_text = _clean_voice_reply_text(completion.choices[0].message.content or "")
+        except Exception as exc:
+            print(f"Grok voice fallback error: {exc}")
+
+    if ai_reply_text:
+        return ai_reply_text
+
+    if is_sensitive:
+        return (
+            "I have flagged this billing or account issue in your support ticket right now. "
+            "A human administrator will review it and follow up within 24 hours."
+        )
+    return (
+        "I heard your question and logged our conversation. "
+        "Please check your Decision Engine dashboard or let me know a quick follow-up detail so I can help further."
+    )
+
+
 @router.post("/voice/chat")
 async def process_voice_chat(
     payload: VoiceChatRequest,
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(get_current_user_optional)
+    current_user: User = Depends(get_current_user)
 ):
     """
-    Process spoken input from the user, query NVIDIA NIM (meta/llama-3.2-11b-vision-instruct),
-    and return a natural voice-ready response while syncing to the ticket conversation in real time.
+    Process a spoken or typed voice-support turn via NVIDIA NIM (with Grok fallback),
+    enforce ticket ownership, and flag or auto-create a ticket on sensitive escalations.
+    Transcript persistence happens cleanly once at call end via POST /voice/transcript.
     """
-    user_text = payload.user_speech.strip()
+    user_text = (payload.user_speech or "").strip()
     if not user_text:
         raise HTTPException(status_code=400, detail="User speech cannot be empty")
 
-    user_msg_id = None
-    ticket = None
-    sender_uid = current_user.id if current_user else None
-    sender_uname = current_user.name if (current_user and current_user.name) else "User"
-    if payload.ticket_id:
+    ticket: Optional[Ticket] = None
+    if payload.ticket_id is not None:
         ticket = db.query(Ticket).filter(Ticket.id == payload.ticket_id).first()
-        if ticket and sender_uid:
-            user_msg = TicketMessage(
-                ticket_id=ticket.id,
-                sender_id=sender_uid,
-                sender_role="user",
-                message=user_text,
-                is_read=True,
-                created_at=datetime.now(timezone.utc)
+        if not ticket:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        if ticket.user_id != current_user.id and not getattr(current_user, "is_admin", False) and current_user.role != "admin":
+            raise HTTPException(status_code=403, detail="Not authorized for this ticket")
+
+    category_val = ticket.category if ticket and ticket.category else "general"
+    is_sensitive, _reason = _classify_support_sensitivity(category_val, user_text)
+
+    escalated = False
+    if is_sensitive:
+        escalated = True
+        if ticket is None:
+            lowered = user_text.lower()
+            inferred_cat = (
+                "billing"
+                if any(w in lowered for w in ("refund", "charge", "payout", "commission", "billing", "payment", "stripe", "flutterwave"))
+                else "account"
+                if any(w in lowered for w in ("hack", "email", "login", "2fa", "password", "account"))
+                else "general"
             )
-            db.add(user_msg)
+            ticket = Ticket(
+                user_id=current_user.id,
+                category=inferred_cat,
+                issue=user_text[:200],
+                status="open",
+                created_at=datetime.now(timezone.utc),
+                updated_at=datetime.now(timezone.utc),
+            )
+            db.add(ticket)
+            db.commit()
+            db.refresh(ticket)
+        else:
+            ticket.status = "open"
             ticket.updated_at = datetime.now(timezone.utc)
             db.commit()
-            db.refresh(user_msg)
-            user_msg_id = user_msg.id
 
-            u_payload = {
-                "id": user_msg.id,
-                "ticket_id": ticket.id,
-                "sender_id": sender_uid,
-                "sender_role": "user",
-                "sender_name": sender_uname,
-                "message": user_text,
-                "content": user_text,
-                "is_read": True,
-                "created_at": user_msg.created_at.isoformat()
-            }
-            await manager.broadcast(json.dumps({"type": "new_message", "payload": u_payload}))
-
+    caller_name = (current_user.name or "").strip().split(" ")[0] or "there"
     voice_prompt = (
-        "You are the official Lavoo Voice Support Assistant having a real-time spoken voice conversation with a founder.\n\n"
+        f"You are the official Lavoo Voice Support Assistant speaking live with {caller_name}.\n\n"
+        f"{LAVOO_KNOWLEDGE_BASE}\n\n"
         "SPOKEN VOICE CONVERSATION RULES:\n"
-        "1. Speak naturally, warmly, and concisely. Keep responses between 1 and 3 conversational sentences so they sound natural when spoken aloud.\n"
-        "2. STRICTLY DO NOT use markdown symbols, asterisks, hashtags, bullet points, or raw URLs. Format everything as clean spoken text.\n"
-        "3. Core Lavoo platform context:\n"
-        "   - Decision Engine: Evaluates business viability across 4 pillars (Viability, Monetization, Execution, Scalability) and generates execution roadmaps.\n"
-        "   - The Build Room: Collaborative founder community where builders share reflections and solve problems.\n"
-        "   - The Signal: Curated operator teardowns and market opportunities.\n"
-        "   - Earnings: 40% recurring affiliate commissions with automated 24-hour settlements.\n"
-        "   - Subscriptions: Pro at $29/mo or $290/yr and Premium at $79/mo or $790/yr.\n"
-        "4. Escalations: If the user requests a refund or reports billing disputes or payout errors, reassure them warmly that their ticket is flagged for human administrative resolution within 24 hours.\n"
+        "1. Speak naturally, warmly, and concisely in 1 to 3 spoken sentences.\n"
+        "2. STRICTLY NO markdown symbols, asterisks, hashtags, bullet points, em dashes, or raw URLs.\n"
+        "3. Use the exact plan names, 3-day full Premium trial, Decision Engine missions, Build Room topics, and Builder Bonus rules above. Never invent outdated dollar prices.\n"
+        "4. Escalations: If the caller requests a refund, billing dispute, payout error, or account security help, reassure them warmly that their ticket is open and flagged for a human administrator within 24 hours.\n"
     )
 
-    messages = [{"role": "system", "content": voice_prompt}]
-
+    messages: List[Dict[str, str]] = [{"role": "system", "content": voice_prompt}]
     if payload.conversation_history:
-        for turn in payload.conversation_history[-6:]:
+        for turn in payload.conversation_history[-8:]:
             role = turn.get("role", "user")
-            content = turn.get("content", "")
-            if role in ["user", "assistant"] and content:
-                messages.append({"role": role, "content": content})
+            content = (turn.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content[:800]})
 
-    messages.append({"role": "user", "content": user_text})
+    messages.append({"role": "user", "content": user_text[:1000]})
 
-    nvidia_api_key = os.getenv("NVIDIA_API_KEY", "")
-    grok_api_key = os.getenv("XAI_API_KEY", "")
-
-    ai_reply_text = ""
-    # 1. Primary NVIDIA NIM
-    if nvidia_api_key:
-        try:
-            from openai import OpenAI
-            client = OpenAI(
-                base_url="https://integrate.api.nvidia.com/v1",
-                api_key=nvidia_api_key,
-                timeout=12.0
-            )
-            model_name = os.getenv("CUSTOMER_SERVICE_NVIDIA_MODEL", "meta/llama-3.2-11b-vision-instruct")
-            completion = client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=0.7,
-                max_tokens=250
-            )
-            ai_reply_text = completion.choices[0].message.content or ""
-        except Exception as e:
-            print(f"NVIDIA voice call error: {e}")
-
-    # 2. Fallback to Grok
-    if not ai_reply_text and grok_api_key:
-        try:
-            from openai import OpenAI
-            client = OpenAI(
-                base_url="https://api.x.ai/v1",
-                api_key=grok_api_key,
-                timeout=12.0
-            )
-            completion = client.chat.completions.create(
-                model=os.getenv("CUSTOMER_SERVICE_GROK_MODEL", "grok-4-1-fast-reasoning"),
-                messages=messages,
-                temperature=0.7,
-                max_tokens=250
-            )
-            ai_reply_text = completion.choices[0].message.content or ""
-        except Exception as e:
-            print(f"Grok voice fallback error: {e}")
-
-    if not ai_reply_text:
-        ai_reply_text = "I received your message. I am noting this in your support ticket so our team can help you promptly."
-
-    ai_reply_text = re.sub(r"[*#`_]", "", ai_reply_text).strip()
-
-    reply_msg_id = None
-    if ticket:
-        ai_msg = TicketMessage(
-            ticket_id=ticket.id,
-            sender_id=None,
-            sender_role="admin",
-            message=ai_reply_text,
-            is_read=True,
-            created_at=datetime.now(timezone.utc)
-        )
-        db.add(ai_msg)
-        ticket.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(ai_msg)
-        reply_msg_id = ai_msg.id
-
-        ai_payload = {
-            "id": ai_msg.id,
-            "ticket_id": ticket.id,
-            "sender_id": None,
-            "sender_role": "admin",
-            "sender_name": "Lavoo Support AI",
-            "message": ai_reply_text,
-            "content": ai_reply_text,
-            "is_read": True,
-            "created_at": ai_msg.created_at.isoformat()
-        }
-        await manager.broadcast(json.dumps({"type": "new_message", "payload": ai_payload}))
-        await notification_manager.send_personal_message(json.dumps({"type": "new_message", "payload": ai_payload}), ticket.user_id)
+    ai_reply_text = await asyncio.to_thread(_generate_voice_reply, messages, is_sensitive)
 
     return {
         "reply": ai_reply_text,
-        "message_id": reply_msg_id,
-        "user_message_id": user_msg_id
+        "ticket_id": ticket.id if ticket else None,
+        "escalated": escalated,
     }
