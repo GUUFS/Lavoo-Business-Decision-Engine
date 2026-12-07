@@ -290,3 +290,21 @@ def test_weekly_insight_uses_nvidia_primary_validates_cta_and_caches_per_week():
     finally:
         invalidate_weekly_insight_cache()
         db.close()
+
+
+def test_main_startup_registers_weekly_buildroom_watch_job():
+    from pathlib import Path
+    import ast
+
+    main_path = Path(__file__).resolve().parents[1] / "api" / "main.py"
+    source = main_path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    func_names = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    assert "_run_weekly_buildroom_insight_once" in func_names
+    assert "run_weekly_buildroom_insight_job" in func_names
+    assert 'watch_job("Weekly Build Room insight", run_weekly_buildroom_insight_job())' in source
