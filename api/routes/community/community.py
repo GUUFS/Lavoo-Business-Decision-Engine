@@ -1,6 +1,7 @@
 """
 Community Feature — Channels, Discussions, Events, Leaderboard, Saved Items
 """
+import asyncio
 import logging
 import re
 from typing import Optional, List, Dict, Tuple, Any
@@ -37,6 +38,8 @@ from decision_engine.build_room_weekly_insight import (
 from api.routes.user.missions import _flatten_roadmap_tasks
 from api.cache import get_cached, set_cached, delete_cached
 from api.services.notification_service import NotificationService
+# The Build Room index rule (each public post's "indexable" flag and the sitemap list).
+from api.services.buildroom_seo import indexable_posts, is_indexable
 from decision_engine.voo_llm import (
     call_voo_llm as _call_voo_llm,
     clean_dashes as _clean_dashes,

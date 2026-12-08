@@ -48,7 +48,10 @@ async def _inline_to_thread(fn, /, *args, **kwargs):
 
 
 def _run_async(coro):
-    """Drive async endpoint coroutines inline without opening OS self-pipe sockets."""
+    """Drive async endpoint coroutines inline without opening OS self-pipe sockets.
+    A handler that is a plain `def` (database-only ones, December 2026) has already answered."""
+    if not hasattr(coro, "send"):
+        return coro
     with patch.object(asyncio, "to_thread", side_effect=_inline_to_thread):
         try:
             step = coro.send(None)

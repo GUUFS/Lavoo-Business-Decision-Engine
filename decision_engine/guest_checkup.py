@@ -151,6 +151,7 @@ def finish(db: Session, checkup_id: int, analysis_id: int | None = None, error: 
         "status": "completed" if analysis_id else "failed",
         "analysis_id": analysis_id,
         "error": (error or "")[:2000] or None,
+        "finished_at": datetime.now(UTC),  # how long it took shows on Engine Health
     }
     try:
         # 1. A failed analysis can leave half-done work in the session: clear it.

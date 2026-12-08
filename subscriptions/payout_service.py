@@ -339,6 +339,8 @@ class PayoutService:
     # not on every single cycle.
     _last_integrity_status: str = "healthy"
     _last_integrity_alert: "datetime | None" = None
+    # The latest full result, shown on the admin Engine Health page.
+    _last_integrity_result: "dict | None" = None
 
     @staticmethod
     def stripe_invoice_is_recorded(db: Session, invoice) -> bool:

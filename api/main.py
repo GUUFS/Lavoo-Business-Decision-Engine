@@ -1242,6 +1242,9 @@ async def run_payout_integrity_check_job():
             with SessionLocal() as db:
                 result = await asyncio.to_thread(PayoutService.check_payout_system_integrity, db)
             logger.info("[payout-integrity-job] status=%s checks=%s", result["status"], result["checks"])
+            # Kept for the admin Engine Health page, which shows the latest
+            # result without calling Stripe and Flutterwave again.
+            PayoutService._last_integrity_result = result
 
             if result["status"] != "healthy":
                 now = datetime.now(timezone.utc)
@@ -1338,6 +1341,26 @@ async def run_stripe_payout_reconcile_job():
             await bg()
         except Exception as exc:
             logger.error("[stripe-reconcile-job] error: %s", exc)
+
+
+async def run_plan_chops_job():
+    """
+    Runs every hour: gives the plan chops for each month of a quarterly or
+    yearly payment as that month starts (Pro 3,000, Premium 5,000 a month,
+    as the pricing page says). The first month is given with the payment;
+    this gives months 2, 3, ... (api/services/chops_ledger.py).
+    """
+    while True:
+        await asyncio.sleep(60 * 60)
+        try:
+            from database.pg_connections import SessionLocal
+            from api.services.chops_ledger import grant_all_due_plan_months
+            with SessionLocal() as db:
+                given = await asyncio.to_thread(grant_all_due_plan_months, db)
+            if given:
+                logger.info("[plan-chops-job] gave %s chops for plan months that started", given)
+        except Exception as exc:
+            logger.error("[plan-chops-job] error: %s", exc)
 
 
 def run_heavy_schema_migrations():
@@ -2032,6 +2055,7 @@ async def startup_event():
     watch_job("Flutterwave commission settlement", run_flutterwave_commission_settlement_job())
     watch_job("Stripe payout reconcile", run_stripe_payout_reconcile_job())
     watch_job("Health alerts", run_health_alert_job())
+    watch_job("Plan chops each month", run_plan_chops_job())
 
     try:
         # --- MINIMAL WORK REQUIRED FOR "Application startup complete" ---
