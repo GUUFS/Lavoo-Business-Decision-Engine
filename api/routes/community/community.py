@@ -1725,8 +1725,10 @@ def _async_generate_takeaways_worker(discussion_id: int, force: bool = False):
 def _log_activity(db: Session, user_id: int, action_type: str, target_id: Optional[int] = None, target_type: Optional[str] = None, target_name: Optional[str] = None):
     try:
         db.add(CommunityActivity(user_id=user_id, action_type=action_type, target_id=target_id, target_type=target_type, target_name=target_name))
+        db.commit()
     except Exception as e:
         logger.warning(f"Activity logging failed: {e}")
+        db.rollback()
 
 
 def _channel_dict(ch: CommunityChannel, joined_ids: Optional[set] = None) -> dict:
@@ -2503,6 +2505,32 @@ def _get_geo_weighted_insights(db: Session, geo_bucket: str) -> List[dict]:
     return blended
 
 
+_PLACEHOLDER_REFLECTION_WORDS = frozenset({
+    "test", "testing", "tes", "tesst", "text", "test2", "tessssst", "reesss", "done", "testtt"
+})
+
+
+def _is_valid_reflection_text(text: Any) -> bool:
+    """Return True when text is non-empty, >= 3 chars, and not placeholder test copy."""
+    if not isinstance(text, str):
+        return False
+    clean = text.strip()
+    return len(clean) >= 3 and clean.lower().strip(".!") not in _PLACEHOLDER_REFLECTION_WORDS
+
+
+def _parse_user_progress(raw_progress: Any) -> dict:
+    """Safely normalize BusinessAnalysis.user_progress JSON string or dict into a dict."""
+    if isinstance(raw_progress, dict):
+        return raw_progress
+    if isinstance(raw_progress, str):
+        try:
+            parsed = json.loads(raw_progress)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
 _MISSION_REFLECTIONS_CACHE: dict = {"data": [], "expires_at": 0}
 
 def _get_cached_mission_reflections(db: Session) -> List[dict]:
@@ -2545,18 +2573,8 @@ def _get_cached_mission_reflections(db: Session) -> List[dict]:
         seen_reflection_keys = set()
 
         for analysis, author in analyses:
-            up_raw = analysis.user_progress
-            if isinstance(up_raw, str):
-                try:
-                    up = json.loads(up_raw)
-                except Exception:
-                    up = {}
-            elif isinstance(up_raw, dict):
-                up = up_raw
-            else:
-                up = {}
-
-            if not isinstance(up, dict) or not up:
+            up = _parse_user_progress(analysis.user_progress)
+            if not up:
                 continue
 
             roadmap_tasks = _flatten_roadmap_tasks(analysis)
@@ -2569,13 +2587,9 @@ def _get_cached_mission_reflections(db: Session) -> List[dict]:
 
             # 1. Primary: Step reflections created on mission step completion
             for step_id, text in reflections_dict.items():
-                if not text or not isinstance(text, str):
+                if not _is_valid_reflection_text(text):
                     continue
                 clean_text = text.strip()
-                if len(clean_text) < 3 or clean_text.lower().strip('.!') in (
-                    'test', 'testing', 'tes', 'tesst', 'text', 'test2', 'tessssst', 'reesss', 'done', 'testtt'
-                ):
-                    continue
 
                 ref_key = f"{analysis.id}_{step_id}"
                 if ref_key in seen_reflection_keys:
@@ -2634,10 +2648,8 @@ def _get_cached_mission_reflections(db: Session) -> List[dict]:
                 for comment in comments:
                     if not isinstance(comment, dict):
                         continue
-                    text = comment.get('text', '').strip()
-                    if not text or len(text) < 3 or text.lower().strip('.!') in (
-                        'test', 'testing', 'tes', 'tesst', 'text', 'test2', 'tessssst', 'reesss', 'done', 'testtt'
-                    ):
+                    text = (comment.get('text') or '').strip()
+                    if not _is_valid_reflection_text(text):
                         continue
                     raw_cid = str(comment.get('id') or f"{analysis.id}_{task_id}")
                     if raw_cid.startswith('rc_'):
@@ -4388,6 +4400,7 @@ async def gift_chops_to_reply(
     except Exception as notif_err:
         logger.warning(f"Reply gift chops notification creation failed: {notif_err}")
 
+    _log_activity(db, current_user.id, "gifted_chops", discussion_id, "discussion", f"reply #{reply_id}")
     return {"success": True, "remaining_chops": current_user.total_chops}
 
 
@@ -4491,6 +4504,179 @@ async def unregister_event(
 
 # ─── User Activity, Profile, Leaderboard ────────────────────────────────────
 
+
+def _non_bot_active_user_filters() -> tuple:
+    """Shared SQLAlchemy filter clauses excluding inactive, bot, and Voo accounts."""
+    return (
+        User.is_active == True,
+        (User.is_bot == False) | (User.is_bot.is_(None)),
+        func.lower(func.coalesce(User.username, "")) != "voo",
+        func.lower(func.coalesce(User.username, "")) != "vooangle",
+        func.lower(func.coalesce(User.name, "")) != "voo",
+        func.lower(func.coalesce(User.name, "")) != "voo angle",
+        func.lower(func.coalesce(User.name, "")) != "voo's angle",
+        func.coalesce(User.email, "") != "voo@lavoo.io",
+    )
+
+
+def _coerce_utc_datetime(val: Any, fallback: Optional[datetime] = None) -> datetime:
+    """Normalize datetime or ISO string values to timezone-aware UTC for safe comparisons."""
+    if isinstance(val, datetime):
+        return val.astimezone(timezone.utc) if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    if isinstance(val, str) and val.strip():
+        try:
+            parsed = datetime.fromisoformat(val.strip().replace("Z", "+00:00"))
+            return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except Exception:
+            pass
+    if isinstance(fallback, datetime):
+        return fallback.astimezone(timezone.utc) if fallback.tzinfo else fallback.replace(tzinfo=timezone.utc)
+    return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _extract_user_mission_reflections(
+    db: Session,
+    user: User,
+    excluded_pairs: Optional[set] = None,
+) -> List[dict]:
+    """Collect a user's unique shared mission reflections, deduplicated cleanly."""
+    if getattr(user, "share_reflections", True) is False:
+        return []
+    try:
+        settings_row = db.query(UserSettings).filter(UserSettings.user_id == user.id).first()
+        if settings_row and settings_row.show_mission_comments_in_community is False:
+            return []
+    except Exception:
+        pass
+
+    if excluded_pairs is None:
+        comm_refs = db.query(CommunityDiscussion.analysis_id, CommunityDiscussion.content).filter(
+            CommunityDiscussion.user_id == user.id,
+            CommunityDiscussion.post_type == "reflection",
+        ).all()
+        excluded_pairs = {(aid, (content or "").strip().lower()) for aid, content in comm_refs}
+
+    analyses = (
+        db.query(BusinessAnalysis)
+        .filter(BusinessAnalysis.user_id == user.id, BusinessAnalysis.user_progress != None)
+        .order_by(BusinessAnalysis.updated_at.desc())
+        .all()
+    )
+
+    items: List[dict] = []
+    seen_step_keys = set()
+    seen_text_keys = set(excluded_pairs)
+
+    for analysis in analyses:
+        up = _parse_user_progress(analysis.user_progress)
+        if not up:
+            continue
+
+        roadmap_tasks = _flatten_roadmap_tasks(analysis)
+        task_by_frontend_id = {t.get("frontend_id"): t.get("text") for t in roadmap_tasks if isinstance(t, dict)}
+        task_by_index = {idx + 1: t.get("text") for idx, t in enumerate(roadmap_tasks) if isinstance(t, dict)}
+
+        completion_dates = up.get("completion_dates") if isinstance(up.get("completion_dates"), dict) else {}
+        reflections_dict = up.get("reflections") if isinstance(up.get("reflections"), dict) else {}
+        roadmap_comments = up.get("roadmap_comments") if isinstance(up.get("roadmap_comments"), dict) else {}
+
+        for step_id, text in reflections_dict.items():
+            if not _is_valid_reflection_text(text):
+                continue
+            clean_text = text.strip()
+            step_str = str(step_id)
+            norm_step = step_str.split("_action_")[-1] if "_action_" in step_str else step_str
+            step_key = (analysis.id, norm_step)
+            text_key = (analysis.id, clean_text.lower())
+            if step_key in seen_step_keys or text_key in seen_text_keys:
+                continue
+            seen_step_keys.add(step_key)
+            seen_text_keys.add(text_key)
+
+            full_title = ""
+            if "_action_" in step_str:
+                try:
+                    step_num = int(step_str.split("_action_")[-1])
+                    full_title = task_by_index.get(step_num) or ""
+                except Exception:
+                    full_title = ""
+            if not full_title:
+                full_title = task_by_frontend_id.get(step_str) or ""
+
+            created_raw = completion_dates.get(step_id) or (
+                analysis.updated_at.isoformat() if analysis.updated_at else None
+            )
+            dt_val = _coerce_utc_datetime(created_raw, fallback=analysis.updated_at)
+            items.append({
+                "id": f"mr_{analysis.id}_{step_str}",
+                "analysis_id": analysis.id,
+                "title": full_title or clean_text[:80],
+                "content": clean_text,
+                "created_at": created_raw or (dt_val.isoformat() if dt_val != datetime.min.replace(tzinfo=timezone.utc) else None),
+                "dt": dt_val,
+            })
+
+        for task_id, comments in roadmap_comments.items():
+            if not isinstance(comments, list):
+                continue
+            for comment in comments:
+                if not isinstance(comment, dict):
+                    continue
+                text = (comment.get("text") or "").strip()
+                if not _is_valid_reflection_text(text):
+                    continue
+                text_key = (analysis.id, text.lower())
+                if text_key in seen_text_keys:
+                    continue
+                seen_text_keys.add(text_key)
+                created_raw = comment.get("createdAt") or (
+                    analysis.updated_at.isoformat() if analysis.updated_at else None
+                )
+                dt_val = _coerce_utc_datetime(created_raw, fallback=analysis.updated_at)
+                items.append({
+                    "id": f"rc_{analysis.id}_{comment.get('id') or task_id}",
+                    "analysis_id": analysis.id,
+                    "title": task_by_frontend_id.get(task_id) or text[:80],
+                    "content": text,
+                    "created_at": created_raw or (dt_val.isoformat() if dt_val != datetime.min.replace(tzinfo=timezone.utc) else None),
+                    "dt": dt_val,
+                })
+
+    return items
+
+
+def _compute_user_active_streak(db: Session, user: User) -> int:
+    """Count consecutive UTC days of platform/Build Room activity up to today/yesterday."""
+    today = datetime.now(timezone.utc).date()
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=365)
+    active_days = set()
+
+    for model in (
+        CommunityDiscussion,
+        DiscussionReply,
+        DiscussionLike,
+        DiscussionPollVote,
+        BusinessAnalysis,
+    ):
+        rows = db.query(model.created_at).filter(
+            model.user_id == user.id,
+            model.created_at >= cutoff_dt,
+        ).all()
+        for (ts,) in rows:
+            if isinstance(ts, datetime):
+                dt_utc = ts.astimezone(timezone.utc) if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+                active_days.add(dt_utc.date())
+
+    check_date = today if today in active_days else (today - timedelta(days=1))
+    cutoff_date = cutoff_dt.date()
+    streak = 0
+    while check_date >= cutoff_date and check_date in active_days:
+        streak += 1
+        check_date -= timedelta(days=1)
+
+    return max(streak, int(getattr(user, "login_streak", 0) or 0))
+
+
 @router.get("/activity")
 async def get_my_activity(
     limit: int = Query(12, le=100),
@@ -4508,6 +4694,7 @@ async def get_my_activity(
         return cleaned if cleaned else "a post"
 
     # 1. Fetch User's Discussions (Posts & Reflections)
+    excluded_reflection_pairs = set()
     if tf in ("all", "post", "discussions", "reflection", "reflections"):
         discs = db.query(CommunityDiscussion).filter_by(user_id=current_user.id).all()
         for d in discs:
@@ -4515,6 +4702,7 @@ async def get_my_activity(
             title_text = clean_t(d.title or d.content[:80])
             
             if post_type_val == 'reflection':
+                excluded_reflection_pairs.add((d.analysis_id, (d.content or "").strip().lower()))
                 if tf not in ("all", "reflection", "reflections"):
                     continue
                 action_title = f"Shared a reflection: {title_text}"
@@ -4533,9 +4721,27 @@ async def get_my_activity(
                 "type": type_str,
                 "points": points,
                 "created_at": d.created_at.isoformat() if d.created_at else None,
-                "dt": d.created_at or datetime.min,
+                "dt": _coerce_utc_datetime(d.created_at),
                 "target_id": d.id,
                 "target_type": "discussion",
+                "target_name": title_text,
+            })
+
+    # 1b. Fetch User's Shared Mission Reflections
+    if tf in ("all", "reflection", "reflections"):
+        mission_refs = _extract_user_mission_reflections(db, current_user, excluded_pairs=excluded_reflection_pairs)
+        for mref in mission_refs:
+            title_text = clean_t(mref["title"])
+            all_events.append({
+                "id": mref["id"],
+                "title": f"Shared a mission reflection: {title_text}",
+                "type": "reflection",
+                "points": 20,
+                "created_at": mref["created_at"],
+                "dt": mref["dt"],
+                "target_id": None,
+                "analysis_id": mref["analysis_id"],
+                "target_type": "mission_reflection",
                 "target_name": title_text,
             })
 
@@ -4553,7 +4759,7 @@ async def get_my_activity(
                 "type": "reply",
                 "points": 5,
                 "created_at": reply.created_at.isoformat() if reply.created_at else None,
-                "dt": reply.created_at or datetime.min,
+                "dt": _coerce_utc_datetime(reply.created_at),
                 "target_id": d.id,
                 "target_type": "discussion",
                 "target_name": title_text,
@@ -4573,7 +4779,7 @@ async def get_my_activity(
                 "type": "like",
                 "points": 2,
                 "created_at": like.created_at.isoformat() if like.created_at else None,
-                "dt": like.created_at or datetime.min,
+                "dt": _coerce_utc_datetime(like.created_at),
                 "target_id": d.id,
                 "target_type": "discussion",
                 "target_name": title_text,
@@ -4593,7 +4799,7 @@ async def get_my_activity(
                 "type": "bookmark",
                 "points": 3,
                 "created_at": bm.created_at.isoformat() if bm.created_at else None,
-                "dt": bm.created_at or datetime.min,
+                "dt": _coerce_utc_datetime(bm.created_at),
                 "target_id": d.id,
                 "target_type": "discussion",
                 "target_name": title_text,
@@ -4615,13 +4821,13 @@ async def get_my_activity(
                 "type": "bookmark",
                 "points": 3,
                 "created_at": item.created_at.isoformat() if item.created_at else None,
-                "dt": item.created_at or datetime.min,
+                "dt": _coerce_utc_datetime(item.created_at),
                 "target_id": target_id,
                 "target_type": item.item_type,
                 "target_name": title_text,
             })
 
-    # 5. Fetch CommunityActivities for additional events (e.g. spiced)
+    # 5. Fetch CommunityActivities for additional events (e.g. spiced, gifted chops)
     if tf in ("all", "post", "discussions"):
         activities = db.query(CommunityActivity).filter(
             CommunityActivity.user_id == current_user.id,
@@ -4645,7 +4851,7 @@ async def get_my_activity(
                 "type": "post",
                 "points": pts,
                 "created_at": a.created_at.isoformat() if a.created_at else None,
-                "dt": a.created_at or datetime.min,
+                "dt": _coerce_utc_datetime(a.created_at),
                 "target_id": a.target_id,
                 "target_type": a.target_type or "discussion",
                 "target_name": title_text,
@@ -4672,35 +4878,103 @@ async def get_my_community_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    channels_joined = db.query(ChannelMember).filter_by(user_id=current_user.id).count()
-    posts_count = db.query(CommunityDiscussion).filter_by(user_id=current_user.id).count()
-    events_count = db.query(EventRegistration).filter_by(user_id=current_user.id).count()
-    replies_count = db.query(DiscussionReply).filter_by(user_id=current_user.id).count()
+    uid = current_user.id
+    channels_joined = db.query(ChannelMember).filter_by(user_id=uid).count()
+    events_count = db.query(EventRegistration).filter_by(user_id=uid).count()
 
-    higher_users = db.query(User).filter(User.total_chops > (current_user.total_chops or 0)).count()
+    user_discussions = db.query(
+        CommunityDiscussion.post_type,
+        CommunityDiscussion.analysis_id,
+        CommunityDiscussion.content,
+    ).filter(CommunityDiscussion.user_id == uid).all()
+
+    discussion_posts_count = 0
+    community_reflections_count = 0
+    excluded_reflection_pairs = set()
+    for p_type, analysis_id, content in user_discussions:
+        if (p_type or "discussion") == "reflection":
+            community_reflections_count += 1
+            excluded_reflection_pairs.add((analysis_id, (content or "").strip().lower()))
+        else:
+            discussion_posts_count += 1
+
+    mission_reflections = _extract_user_mission_reflections(
+        db, current_user, excluded_pairs=excluded_reflection_pairs
+    )
+    reflections_shared = community_reflections_count + len(mission_reflections)
+    posts_count = discussion_posts_count + community_reflections_count
+
+    replies_count = db.query(func.count(DiscussionReply.id)).filter(
+        DiscussionReply.user_id == uid
+    ).scalar() or 0
+    posts_replied_to = db.query(func.count(func.distinct(DiscussionReply.discussion_id))).filter(
+        DiscussionReply.user_id == uid
+    ).scalar() or 0
+
+    cooked_given = db.query(func.count(DiscussionLike.id)).filter(
+        DiscussionLike.user_id == uid
+    ).scalar() or 0
+    poll_votes_count = db.query(func.count(DiscussionPollVote.id)).filter(
+        DiscussionPollVote.user_id == uid
+    ).scalar() or 0
+    spiced_count = db.query(func.count(CommunityActivity.id)).filter(
+        CommunityActivity.user_id == uid,
+        CommunityActivity.action_type.in_(["spiced", "spice"]),
+    ).scalar() or 0
+    chops_gift_actions = db.query(func.count(CommunityActivity.id)).filter(
+        CommunityActivity.user_id == uid,
+        CommunityActivity.action_type == "gifted_chops",
+    ).scalar() or 0
+    chops_received = int(db.query(func.coalesce(func.sum(CommunityDiscussion.chops_gifted), 0)).filter(
+        CommunityDiscussion.user_id == uid
+    ).scalar() or 0)
+
+    build_room_engagement = (
+        discussion_posts_count
+        + community_reflections_count
+        + len(mission_reflections)
+        + replies_count
+        + cooked_given
+        + poll_votes_count
+        + spiced_count
+        + chops_gift_actions
+    )
+
+    user_chops = current_user.total_chops or 0
+    higher_users = db.query(User).filter(
+        *_non_bot_active_user_filters(),
+        func.coalesce(User.total_chops, 0) > user_chops,
+    ).count()
     rank = higher_users + 1
+    streak = _compute_user_active_streak(db, current_user)
 
     badges = []
-    if posts_count > 0:
+    if posts_count > 0 or reflections_shared > 0:
         badges.append({"name": "First Post", "icon": "MessageSquare", "color": "bg-blue-100 text-blue-600"})
     if replies_count >= 1:
         badges.append({"name": "Contributor", "icon": "ThumbsUp", "color": "bg-green-100 text-green-600"})
-    if (current_user.total_chops or 0) >= 20:
+    if user_chops >= 20:
         badges.append({"name": "Active Builder", "icon": "Calendar", "color": "bg-orange-100 text-orange-600"})
-    if (current_user.total_chops or 0) >= 100:
+    if user_chops >= 100:
         badges.append({"name": "Top Builder", "icon": "Award", "color": "bg-purple-100 text-purple-600"})
 
     return {"success": True, "data": {
-        "user_id": current_user.id,
+        "user_id": uid,
         "name": current_user.name,
         "email": current_user.email,
-        "total_chops": current_user.total_chops or 0,
-        "totalPoints": current_user.total_chops or 0,
+        "total_chops": user_chops,
+        "totalPoints": user_chops,
         "rank": rank,
-        "streak": 7,
+        "streak": streak,
         "channels_joined": channels_joined,
         "posts": posts_count,
+        "posts_shared": discussion_posts_count,
+        "reflections_shared": reflections_shared,
         "replies": replies_count,
+        "posts_replied_to": posts_replied_to,
+        "chops_received": chops_received,
+        "posts_cooked": cooked_given,
+        "build_room_engagement": build_room_engagement,
         "events_registered": events_count,
         "badges": badges,
     }}
@@ -4713,14 +4987,7 @@ async def get_leaderboard(
     db: Session = Depends(get_db)
 ):
     top_users = db.query(User).filter(
-        User.is_active == True,
-        (User.is_bot == False) | (User.is_bot.is_(None)),
-        func.lower(User.username) != "voo",
-        func.lower(User.username) != "vooangle",
-        func.lower(User.name) != "voo",
-        func.lower(User.name) != "voo angle",
-        func.lower(User.name) != "voo's angle",
-        User.email != "voo@lavoo.io"
+        *_non_bot_active_user_filters()
     ).order_by(User.total_chops.desc(), User.created_at.asc()).limit(limit).all()
 
     return {"success": True, "data": [{
