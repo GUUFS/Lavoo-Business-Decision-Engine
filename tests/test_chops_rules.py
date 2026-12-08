@@ -6,9 +6,9 @@ The chops rules (api/services/chops_ledger.py), run against real Postgres.
     - with a referral code: the new member gets 80 and the referrer 80
     - auto-assigned to a staff member: 50 to the new member, none to staff
     - a code typed into the sign-up form that doesn't exist is refused
-  Paid plans (the pricing page: "Chops each month", Pro 3,000, Premium 5,000)
-    - every month a payment covers: monthly 1, quarterly 3, yearly 12
-    - the first month at payment, the next ones as each month starts
+  Paid plans (the pricing page: "Chops with each subscription", Pro 3,000,
+  Premium 5,000; owner's decision 8 December 2026: per subscription)
+    - once per paid subscription, whatever its length; a renewal earns again
     - a webhook that arrives twice gives nothing extra; a $0 trial gives none
   A referral's payment: 20 to the referrer (not to a staff-pool assignee)
   Refund or chargeback: everything that payment gave is taken back, once,
@@ -33,7 +33,7 @@ _ids = itertools.count(1)
 # A payment made after the ledger started (8 December 2026).
 PAID_AT = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
 # What the pricing page lists (lavoo_main_app/app/(landing)/pricing/pricing-client.tsx,
-# "Chops each month"): checked against the page itself below when it's there.
+# "Chops with each subscription"): checked against the page itself below when it's there.
 PRICING_PAGE = {"pro": 3000, "premium": 5000}
 
 
@@ -123,45 +123,39 @@ def test_a_typed_code_that_does_not_exist_is_refused_but_a_stale_link_is_not(db)
 # ── Paid plans: the amounts on the pricing page ──────────────────────────────
 
 def test_the_amounts_match_the_pricing_page():
-    assert chops_ledger.PLAN_MONTH_CHOPS == PRICING_PAGE
+    assert chops_ledger.PLAN_CHOPS == PRICING_PAGE
     page = Path(__file__).resolve().parents[2] / "lavoo_main_app/app/(landing)/pricing/pricing-client.tsx"
     if not page.exists():
         pytest.skip("the main app isn't next to the backend here")
     text = page.read_text()
-    assert f"{PRICING_PAGE['pro']:,} Chops every month" in text
-    assert f"{PRICING_PAGE['premium']:,} Chops every month" in text
-    # The comparison table's "Chops each month" row: Starter, Pro, Premium.
-    row = re.search(r"Chops each month.*?</tr>", text, re.S).group(0)
+    assert f"{PRICING_PAGE['pro']:,} Chops with each subscription" in text
+    assert f"{PRICING_PAGE['premium']:,} Chops with each subscription" in text
+    # The comparison table's "Chops with each subscription" row: Starter, Pro, Premium.
+    row = re.search(r"Chops with each subscription\s*</th>.*?</tr>", text, re.S).group(0)
     assert re.findall(r"<td[^>]*>([^<]+)</td>", row) == ["Earned only", "3,000", "5,000"]
 
 
-@pytest.mark.parametrize("tier,period,months", [
-    ("pro", "monthly", 1), ("pro", "quarterly", 3), ("pro", "yearly", 12),
-    ("premium", "monthly", 1), ("premium", "quarterly", 3), ("premium", "yearly", 12),
+@pytest.mark.parametrize("tier,period", [
+    ("pro", "monthly"), ("pro", "quarterly"), ("pro", "yearly"),
+    ("premium", "monthly"), ("premium", "quarterly"), ("premium", "yearly"),
 ])
-def test_each_plan_earns_its_chops_for_every_month_it_covers(db, tier, period, months):
+def test_each_paid_subscription_earns_its_plan_chops_once_whatever_its_length(db, tier, period):
     user = make_user(db)
     payment = make_payment(db, user, tier, period)
-    per_month = PRICING_PAGE[tier]
-    # 1. At payment: the first month (the payment path itself is tested below).
-    chops_ledger.grant_due_plan_months(db, payment, now=PAID_AT)
-    assert user.total_chops == per_month
-    # 2. One more month's worth as each month starts, and no more than the plan covers.
-    for month in range(2, months + 2):
-        chops_ledger.grant_due_plan_months(db, payment, now=PAID_AT + timedelta(days=30 * (month - 1), hours=1))
-        assert user.total_chops == per_month * min(month, months)
-    assert db.query(ChopsAward).filter_by(subscription_id=payment.id, reason="plan_month").count() == months
+    # 1. At payment: the plan's chops (the payment path itself is tested below).
+    assert chops_ledger.grant_plan_chops(db, payment) == PRICING_PAGE[tier]
+    # 2. Never again for the same subscription, however long it runs.
+    assert chops_ledger.grant_plan_chops(db, payment) == 0
+    assert user.total_chops == PRICING_PAGE[tier] and payment.chops_awarded is True
+    assert db.query(ChopsAward).filter_by(subscription_id=payment.id, reason="plan").count() == 1
 
 
-def test_the_hourly_job_gives_the_months_that_started(db):
+def test_a_renewal_is_a_new_subscription_and_earns_again(db):
     user = make_user(db)
-    payment = make_payment(db, user, "premium", "quarterly")
-    db.commit()
-    # 61 days in: months 1, 2 and 3 have started.
-    chops_ledger.grant_all_due_plan_months(db, now=PAID_AT + timedelta(days=61))
-    db.refresh(user)
-    assert user.total_chops == 3 * 5000
-    assert payment.chops_awarded is True
+    first, renewal = make_payment(db, user, "pro", "monthly"), make_payment(db, user, "pro", "monthly")
+    chops_ledger.grant_plan_chops(db, first)
+    chops_ledger.grant_plan_chops(db, renewal)
+    assert user.total_chops == 2 * 3000
 
 
 def test_a_payment_counted_twice_gives_nothing_extra(db):
@@ -176,7 +170,7 @@ def test_a_payment_counted_twice_gives_nothing_extra(db):
 def test_a_free_trial_or_free_month_earns_no_plan_chops(db):
     user = make_user(db)
     payment = make_payment(db, user, "pro", "monthly", amount="0.00")
-    assert chops_ledger.grant_due_plan_months(db, payment, now=PAID_AT) == 0
+    assert chops_ledger.grant_plan_chops(db, payment) == 0
     assert (user.total_chops or 0) == 0
 
 
@@ -199,25 +193,25 @@ def test_a_refund_takes_back_everything_that_payment_gave_once(db):
     db.add(Referral(referrer_id=referrer.id, referred_user_id=user.id, chops_awarded=80))
     user.total_chops = 50  # their sign-up chops stay
     payment = make_payment(db, user, "pro", "quarterly")
-    # 1. Two months given, and the referrer's 20.
-    chops_ledger.grant_due_plan_months(db, payment, now=PAID_AT + timedelta(days=31))
+    # 1. The plan's chops given, and the referrer's 20.
+    chops_ledger.grant_plan_chops(db, payment)
     chops_ledger.award_referral_subscription(db, payment)
-    assert (user.total_chops, referrer.total_chops) == (50 + 6000, 20)
+    assert (user.total_chops, referrer.total_chops) == (50 + 3000, 20)
     # 2. Refunded (the same call the Stripe webhook and the admin refund make), twice.
     CommissionService.reverse_commission_for_subscription(payment, "refund", db)
     CommissionService.reverse_commission_for_subscription(payment, "refund", db)
     assert (user.total_chops, referrer.total_chops, referrer.referral_chops) == (50, 0, 0)
     awards = db.query(ChopsAward).filter_by(subscription_id=payment.id).all()
-    assert len(awards) == 3 and all(a.reversed_reason == "refund" for a in awards)
-    # 3. The month still to come is never given (the payment is refunded now).
-    chops_ledger.grant_due_plan_months(db, payment, now=PAID_AT + timedelta(days=65))
+    assert len(awards) == 2 and all(a.reversed_reason == "refund" for a in awards)
+    # 3. Never given again (the payment is refunded now).
+    assert chops_ledger.grant_plan_chops(db, payment) == 0
     assert user.total_chops == 50
 
 
 def test_a_refund_never_takes_chops_below_zero(db):
     user = make_user(db)
     payment = make_payment(db, user, "premium", "monthly")
-    chops_ledger.grant_due_plan_months(db, payment, now=PAID_AT)
+    chops_ledger.grant_plan_chops(db, payment)
     user.total_chops = 1200  # they used most of the 5,000
     chops_ledger.reverse_for_subscription(db, payment, "dispute")
     assert user.total_chops == 0
@@ -233,5 +227,5 @@ def test_a_refund_of_an_old_payment_takes_back_its_one_off_chops(db):
     chops_ledger.reverse_for_subscription(db, payment, "refund")
     chops_ledger.reverse_for_subscription(db, payment, "refund")
     assert user.total_chops == 500
-    # The monthly job never touches payments from before the ledger.
-    assert chops_ledger.grant_due_plan_months(db, payment, now=datetime(2026, 12, 25, tzinfo=UTC)) == 0
+    # Payments from before the ledger are never given plan chops again.
+    assert chops_ledger.grant_plan_chops(db, payment) == 0

@@ -1343,26 +1343,6 @@ async def run_stripe_payout_reconcile_job():
             logger.error("[stripe-reconcile-job] error: %s", exc)
 
 
-async def run_plan_chops_job():
-    """
-    Runs every hour: gives the plan chops for each month of a quarterly or
-    yearly payment as that month starts (Pro 3,000, Premium 5,000 a month,
-    as the pricing page says). The first month is given with the payment;
-    this gives months 2, 3, ... (api/services/chops_ledger.py).
-    """
-    while True:
-        await asyncio.sleep(60 * 60)
-        try:
-            from database.pg_connections import SessionLocal
-            from api.services.chops_ledger import grant_all_due_plan_months
-            with SessionLocal() as db:
-                given = await asyncio.to_thread(grant_all_due_plan_months, db)
-            if given:
-                logger.info("[plan-chops-job] gave %s chops for plan months that started", given)
-        except Exception as exc:
-            logger.error("[plan-chops-job] error: %s", exc)
-
-
 def run_heavy_schema_migrations():
     """
     Background task that performs all non-critical, potentially slow schema
@@ -2055,7 +2035,6 @@ async def startup_event():
     watch_job("Flutterwave commission settlement", run_flutterwave_commission_settlement_job())
     watch_job("Stripe payout reconcile", run_stripe_payout_reconcile_job())
     watch_job("Health alerts", run_health_alert_job())
-    watch_job("Plan chops each month", run_plan_chops_job())
 
     try:
         # --- MINIMAL WORK REQUIRED FOR "Application startup complete" ---
@@ -2210,10 +2189,40 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """
-    FastAPI shutdown handler. Currently only responsible for closing the
+    FastAPI shutdown handler: lets running check-ups finish, then closes the
     (optional) Redis connection used by the cache layer.
+
+    A deploy or restart used to stop check-ups halfway (every failed
+    check-up from 2 to 8 December 2026 was "the server restarted mid-run";
+    one visitor had already seen their result). Now the old server
+    waits up to SHUTDOWN_WAIT_SECONDS for them. Railway must give it that
+    long: set RAILWAY_DEPLOYMENT_DRAINING_SECONDS (180) on the service.
     """
+    await _wait_for_running_checkups()
     await close_cache()
+
+
+# Longest the old server waits for running check-ups when it is stopped
+# (a check-up takes about 60-90 s; keep under RAILWAY_DEPLOYMENT_DRAINING_SECONDS).
+SHUTDOWN_WAIT_SECONDS = 150
+
+
+async def _wait_for_running_checkups(limit: float = SHUTDOWN_WAIT_SECONDS) -> int:
+    """Wait (up to `limit` seconds) for the check-ups still running: the
+    signed-in ones and the ad page's. Returns how many were still running."""
+    # 1. The running work: signed-in check-ups, and the ad page's (which also
+    #    holds its short follow-up tasks).
+    from api.routes.decision_engine.analyzer import _running_analyses
+    from api.routes.public_checkup import _running
+    tasks = [entry["task"] for entry in _running_analyses.values() if entry.get("task") and not entry["task"].done()]
+    tasks += [task for task in _running if not task.done()]
+    if not tasks:
+        return 0
+    # 2. Wait for them, but not forever.
+    logger.info("[shutdown] waiting up to %ss for %s running check-up task(s)", limit, len(tasks))
+    done, pending = await asyncio.wait(tasks, timeout=limit)
+    logger.info("[shutdown] %s finished, %s still running at the limit", len(done), len(pending))
+    return len(tasks)
 
 # Include API routers (specific routes)
 # app.include_router(ai.router, prefix="/api")  # DEPRECATED: ai_db uses deleted analyst_db module

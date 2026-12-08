@@ -1033,11 +1033,11 @@ class ChopsAward(Base):
 
     reason: signup (50, no referral), referred_signup (80, joined with a
     referral code), referrer (80, to the person whose code it was),
-    plan_month (one month of a paid plan: Pro 3,000, Premium 5,000),
+    plan (a paid subscription, once whatever its length: Pro 3,000, Premium 5,000),
     referral_subscription (20, to the referrer when their referral pays).
     Awards for a payment carry its subscription_id, so a refund takes back
     exactly those (reversed_at is set; the row stays as history).
-    The unique key stops the same payment's month being given twice."""
+    The unique key stops the same payment's award being given twice."""
     __tablename__ = "chops_awards"
     __table_args__ = (
         UniqueConstraint("subscription_id", "reason", "month_number", name="uq_chops_award_payment_month"),
@@ -1048,7 +1048,7 @@ class ChopsAward(Base):
     amount = Column(Integer, nullable=False)
     reason = Column(String(40), nullable=False, index=True)
     subscription_id = Column(Integer, ForeignKey("subscriptions.id", ondelete="SET NULL"), nullable=True, index=True)
-    month_number = Column(Integer, nullable=True)  # plan_month only: 1 = the first month of that payment
+    month_number = Column(Integer, nullable=True)  # plan only: 1 = the payment's award (0 = an old award taken back)
     note = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
     reversed_at = Column(DateTime(timezone=True), nullable=True)
@@ -1288,6 +1288,10 @@ class GuestCheckup(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     # When it completed or failed (Engine Health shows how long each one took).
     finished_at = Column(DateTime(timezone=True), nullable=True)
+    # The early result the visitor was shown (problems, plan titles and first
+    # steps), saved the moment it is shown: "Email me my check-up" and the
+    # resume link work from it even before the full analysis is saved.
+    teaser = Column(JSONB, nullable=True)
 
 
 class AcquisitionEvent(Base):

@@ -1,45 +1,34 @@
 """
-Decision Engine health check, shown on the admin Engine Health page.
+Health checks for the admin, in three sections (owner's decision, 8 December
+2026: Engine Health is only for the check-up engine; the Build Room and the
+records each have their own page):
 
-Checks every part a checkup depends on and reports each one as
-'ok', 'warn' or 'fail' with a plain explanation:
+ENGINE (admin Engine Health page): everything a check-up needs, on both the
+Decision Engine (signed-in) and the ad check-up page (lavoo.io/checkup)
+  - Database and pgvector, AI tools catalog, Embedding model, Clarity
+    micromodel, Trusted examples, Micromodel teacher job, LLM (xAI Grok),
+    File and image reading, Cache
+  - Account check-ups and Ad check-ups: how many ran, how many PASSED and
+    how many FAILED (with why), left early, still running, stuck; plus the
+    check-up log: every check-up of the last 7 days with its result.
+    "Not working" needs at least 5 in a day with over 25% failing, or the
+    last 3 all failing
+  - Check-up errors (pages /api/business and /api/public/checkup), Check-up
+    background jobs, Email ("Email me my check-up"), Meta tracking (ad page)
 
-  1. Database and pgvector     - can we query, is the vector extension on
-  2. AI tools catalog          - tools exist and have embeddings (tool picks)
-  3. Embedding model           - the local SentenceTransformer gives 384 numbers
-  4. Clarity micromodel        - runs a full clarifying-questions decision on
-                                 a sample prompt (nothing is saved)
-  5. Trusted examples          - the micromodel has LLM-checked examples to copy
-  6. Micromodel teacher job    - ran in the last ~6 hours, without failing
-  7. LLM (xAI Grok)            - API key set; with live=True, a tiny real call
-  8. File and image reading    - the document/image parsers load
-  9. Cache                     - a value can be saved and read back
- 10. Account check-ups      - how many ran in the last 24 hours and 7 days
- 11. Ad check-ups           - and how each one went (finished, failed, left
-                              early, still running, stuck), how long they
-                              took, and the last 10 with the reason any
-                              failed. "Not working" needs at least 5 in a
-                              day with over 25% failing, or the last 3 all
-                              failing (one failure in three is "needs
-                              attention", not "not working")
- 12. Server errors          - requests that failed (500+) and errors logged
-                              in the last hour, grouped by page and message
- 13. Background jobs        - every scheduled job is still running
- 14. Email                  - an email service is set up; email errors
- 15. Meta tracking          - the Pixel and Conversions API are set up;
-                              errors sending events
+BUILD ROOM (admin Build Room Health page)
+  - Build Room activity: posts and replies, and how fast the feed loads
+  - Build Room errors (pages /api/community/...) and its background jobs
 
-Data integrity (the records agree with each other):
- 16. Chops                  - every plan month that started was given, a
-                              refund took its chops back, no balance below 0
- 17. Plans match payments   - every member shown as paid has a payment
-                              covering today (or free Premium, staff, admin)
- 18. Payments and payouts   - the Revenue page's payout check, summed up
+DATA INTEGRITY (admin Data Integrity page): the records agree with each other
+  - Chops: every paid subscription got its plan chops once, refunds took
+    theirs back, no balance below 0
+  - Plans match payments, Payments and payouts
+  - Errors on every other page, and every other background job
 
 Each check gives a plain sentence, and may add facts (a small table), the
-recent runs, and what to do to fix it.
-
-The overall status is the worst of all checks. Nothing here changes data.
+recent runs, and what to do to fix it. A section's overall status is the
+worst of its checks. Nothing here changes data.
 """
 import os
 import time
@@ -61,7 +50,7 @@ async def _check(key: str, name: str, fn, db: Session | None = None, group: str 
     shown as a small table), "runs" (recent rows, e.g. each check-up and how
     it went) and "fix" (what to do, in plain words). An exception is a
     'fail' with the error as the detail. Adds how long the check took and
-    its group ("engine" or "integrity"). A failed database check is rolled
+    its section (engine, buildroom or integrity). A failed database check is rolled
     back so the checks after it still get a working session."""
     started = time.monotonic()
     try:
@@ -202,8 +191,9 @@ STUCK_MINUTES = 30
 # "Not working" needs enough check-ups to judge: at least this many in 24 h
 # with more than FAIL_SHARE failing, or the last LAST_FEW all failing.
 MIN_TO_JUDGE, FAIL_SHARE, LAST_FEW = 5, 0.25, 3
-# How many recent check-ups are listed, each with how it went.
+# How many recent check-ups are listed under each check, and in the log.
 RUNS_SHOWN = 10
+LOG_SHOWN = 100
 
 
 def _seconds(started, finished) -> int | None:
@@ -217,8 +207,8 @@ def _checkup_report(kind: str, rows_7d: list[dict], now: datetime):
     """The status, wording and facts for one kind of check-up, from its
     last 7 days of rows ({created_at, status, seconds, error}, newest first).
     The statuses are worded the same way for both kinds:
-    finished, failed, left early (the person closed the page), still running,
-    stuck (running for over 30 minutes)."""
+    passed (finished with a result), failed, left early (the person closed
+    the page), still running, stuck (running for over 30 minutes)."""
     def tally(rows):
         """How many ran, and how many ended each way."""
         out = {"ran": len(rows), "finished": 0, "failed": 0, "left": 0, "running": 0, "stuck": 0}
@@ -242,31 +232,25 @@ def _checkup_report(kind: str, rows_7d: list[dict], now: datetime):
     if not day["ran"]:
         detail = f"No {kind} ran in the last 24 hours."
     else:
-        parts = [f"{day['finished']} finished", f"{day['failed']} failed"]
+        parts = [f"{day['finished']} passed", f"{day['failed']} failed"]
         parts += [f"{day[k]} {label}" for k, label in (("left", "left early"), ("running", "still running"),
                                                        ("stuck", "stuck")) if day[k]]
         detail = f"In the last 24 hours {day['ran']} {kind} ran: " + ", ".join(parts) + "."
     if week["ran"]:
         judged = week["finished"] + week["failed"]
-        share = f" ({round(100 * week['finished'] / judged)}% worked)" if judged else ""
-        detail += f" Last 7 days: {week['ran']} ran, {week['finished']} finished, {week['failed']} failed{share}."
+        share = f" ({round(100 * week['finished'] / judged)}% passed)" if judged else ""
+        detail += f" Last 7 days: {week['ran']} ran, {week['finished']} passed, {week['failed']} failed{share}."
     # 2. The facts table.
     facts = [["Ran (24 h / 7 days)", f"{day['ran']} / {week['ran']}"],
-             ["Finished", f"{day['finished']} / {week['finished']}"],
+             ["Passed", f"{day['finished']} / {week['finished']}"],
              ["Failed", f"{day['failed']} / {week['failed']}"],
              ["Left early", f"{day['left']} / {week['left']}"],
              ["Still running / stuck", f"{day['running']} / {week['stuck']}"]]
     if timed:
         timed.sort()
-        facts.append(["Time to finish (typical / slowest, 7 days)", f"{timed[len(timed) // 2]} s / {timed[-1]} s"])
+        facts.append(["Time to pass (typical / slowest, 7 days)", f"{timed[len(timed) // 2]} s / {timed[-1]} s"])
     # 3. Each recent check-up and how it went.
-    words = {"completed": "Finished", "claimed": "Finished (signed up)", "failed": "Failed",
-             "cancelled": "Left early", "started": "Running"}
-    runs = [{"at": r["created_at"].isoformat(),
-             "status": "Stuck" if r["status"] == "started" and r["created_at"] < now - timedelta(minutes=STUCK_MINUTES)
-             else words.get(r["status"], r["status"]),
-             "seconds": r["seconds"], "error": (r["error"] or "")[:300] or None}
-            for r in rows_7d[:RUNS_SHOWN]]
+    runs = [_run_row(r, now) for r in rows_7d[:RUNS_SHOWN]]
     # 4. The status: judged on enough check-ups, not on one in three.
     ended = [r for r in rows_7d if r["status"] in ("completed", "claimed", "failed")]
     last_few_failed = len(ended) >= LAST_FEW and all(r["status"] == "failed" for r in ended[:LAST_FEW])
@@ -284,25 +268,56 @@ def _checkup_report(kind: str, rows_7d: list[dict], now: datetime):
     return status, detail, {"facts": facts, "runs": runs, "fix": fix}
 
 
-def _account_checkups(db: Session):
-    """Check-ups run by signed-in members: how many ran and how each went."""
-    now = datetime.now(UTC)
+RESULT_WORDS = {"completed": "Passed", "claimed": "Passed (signed up)", "failed": "Failed",
+                "cancelled": "Left early", "started": "Running"}
+
+
+def _run_row(r: dict, now: datetime) -> dict:
+    """One check-up as the admin sees it: when, Passed/Failed/..., how long, why it failed."""
+    stuck = r["status"] == "started" and r["created_at"] < now - timedelta(minutes=STUCK_MINUTES)
+    return {"at": r["created_at"].isoformat(), "status": "Stuck" if stuck else RESULT_WORDS.get(r["status"], r["status"]),
+            "seconds": r["seconds"], "error": (r["error"] or "")[:300] or None}
+
+
+def _account_rows(db: Session, since: datetime) -> list[dict]:
+    """Signed-in check-ups since a moment, newest first."""
     rows = db.query(CheckupUsage.created_at, CheckupUsage.finished_at, CheckupUsage.status, CheckupUsage.error).filter(
-        CheckupUsage.created_at > now - timedelta(days=7)).order_by(CheckupUsage.created_at.desc()).all()
-    return _checkup_report("account check-ups", [
-        {"created_at": r.created_at, "status": r.status, "error": r.error,
-         "seconds": _seconds(r.created_at, r.finished_at)} for r in rows], now)
+        CheckupUsage.created_at > since).order_by(CheckupUsage.created_at.desc()).all()
+    return [{"created_at": r.created_at, "status": r.status, "error": r.error,
+             "seconds": _seconds(r.created_at, r.finished_at)} for r in rows]
+
+
+def _ad_rows(db: Session, since: datetime) -> list[dict]:
+    """Ad page check-ups since a moment, newest first."""
+    from database.pg_models import GuestCheckup
+    rows = db.query(GuestCheckup.created_at, GuestCheckup.finished_at, GuestCheckup.status, GuestCheckup.error).filter(
+        GuestCheckup.created_at > since).order_by(GuestCheckup.created_at.desc()).all()
+    return [{"created_at": r.created_at, "status": r.status, "error": r.error,
+             "seconds": _seconds(r.created_at, r.finished_at)} for r in rows]
+
+
+def checkup_log(db: Session, limit: int = LOG_SHOWN) -> list[dict]:
+    """Every check-up of the last 7 days, both kinds together, newest first:
+    where it ran, when, Passed or Failed (or left early, running, stuck),
+    how long it took, and why it failed."""
+    now = datetime.now(UTC)
+    since = now - timedelta(days=7)
+    rows = [{**r, "kind": "Decision Engine"} for r in _account_rows(db, since)]
+    rows += [{**r, "kind": "Ad check-up page"} for r in _ad_rows(db, since)]
+    rows.sort(key=lambda r: r["created_at"], reverse=True)
+    return [{"kind": r["kind"], **_run_row(r, now)} for r in rows[:limit]]
+
+
+def _account_checkups(db: Session):
+    """Check-ups run by signed-in members: how many passed and how many failed."""
+    now = datetime.now(UTC)
+    return _checkup_report("account check-ups", _account_rows(db, now - timedelta(days=7)), now)
 
 
 def _ad_checkups(db: Session):
     """Check-ups run from the ad page (lavoo.io/checkup) before signing up."""
-    from database.pg_models import GuestCheckup
     now = datetime.now(UTC)
-    rows = db.query(GuestCheckup.created_at, GuestCheckup.finished_at, GuestCheckup.status, GuestCheckup.error).filter(
-        GuestCheckup.created_at > now - timedelta(days=7)).order_by(GuestCheckup.created_at.desc()).all()
-    return _checkup_report("ad check-ups", [
-        {"created_at": r.created_at, "status": r.status, "error": r.error,
-         "seconds": _seconds(r.created_at, r.finished_at)} for r in rows], now)
+    return _checkup_report("ad check-ups", _ad_rows(db, now - timedelta(days=7)), now)
 
 
 def _errors_line(errors: list[dict], limit: int = 2) -> str:
@@ -316,12 +331,46 @@ def _page_of(path: str) -> str:
     return re.sub(r"/\d+(?=/|$)", "/{id}", path)
 
 
-def _server_errors():
-    """Errors logged and requests that failed (500+) in the last hour,
-    grouped by page and by message so the same problem shows once."""
+# Which pages, error areas (api/services/monitoring.py) and background jobs
+# belong to each section; everything else goes to "integrity".
+ENGINE_PAGES = ("/api/business", "/api/public/checkup")
+BUILDROOM_PAGES = ("/api/community",)
+ENGINE_AREAS = ("checkups", "micromodel")
+BUILDROOM_AREAS = ("buildroom",)
+ENGINE_JOBS = ("Micromodel teacher", "Tool discovery", "Micromodel exam", "Ad check-up cleanup", "Stuck checkups")
+BUILDROOM_JOBS = ("Voo bot posts", "Weekly Build Room insight", "Scheduled reflections")
+
+
+def section_of_page(path: str) -> str:
+    """engine, buildroom or integrity, for a request path."""
+    if path.startswith(ENGINE_PAGES):
+        return "engine"
+    return "buildroom" if path.startswith(BUILDROOM_PAGES) else "integrity"
+
+
+def section_of_area(area: str) -> str:
+    """engine, buildroom or integrity, for an error's area. Email and Meta
+    errors are shown by their own checks, not counted here again."""
+    if area in ENGINE_AREAS:
+        return "engine"
+    return "buildroom" if area in BUILDROOM_AREAS else "integrity"
+
+
+def section_of_job(name: str) -> str:
+    """engine, buildroom or integrity, for a background job."""
+    if name in ENGINE_JOBS:
+        return "engine"
+    return "buildroom" if name in BUILDROOM_JOBS else "integrity"
+
+
+def _server_errors(section: str = "all"):
+    """Errors logged and requests that failed (500+) in the last hour, in
+    one section (or all), grouped by page and by message so the same
+    problem shows once."""
     from api.services import monitoring
-    errors = monitoring.recent_errors(3600)
-    failed = monitoring.recent_failed_requests(3600)
+    errors = [e for e in monitoring.recent_errors(3600)
+              if section == "all" or (section_of_area(e["area"]) == section and e["area"] not in ("email", "meta"))]
+    failed = [f for f in monitoring.recent_failed_requests(3600) if section == "all" or section_of_page(f["path"]) == section]
     up = monitoring.uptime_seconds() // 60
     # 1. Nothing went wrong.
     if not errors and not failed:
@@ -346,27 +395,57 @@ def _server_errors():
     return (FAIL if len(failed) >= 10 else WARN), detail, {"facts": facts, "runs": runs, "fix": fix}
 
 
+# ── Build Room ───────────────────────────────────────────────────────────────
+
+FEED_SLOW_SECONDS = 2.0
+
+
+def _buildroom_activity(db: Session):
+    """Posts and replies in the Build Room, and how fast its feed loads."""
+    from database.pg_models import CommunityDiscussion, DiscussionReply
+    now = datetime.now(UTC)
+    # 1. The feed's own query (the newest 20 posts), timed.
+    started = time.monotonic()
+    newest = db.query(CommunityDiscussion.id, CommunityDiscussion.created_at).order_by(
+        CommunityDiscussion.created_at.desc()).limit(20).all()
+    feed_seconds = time.monotonic() - started
+    # 2. How many posts and replies, in 24 hours and 7 days.
+    def count(model, days):
+        return db.query(func.count(model.id)).filter(model.created_at > now - timedelta(days=days)).scalar() or 0
+    posts = (count(CommunityDiscussion, 1), count(CommunityDiscussion, 7))
+    replies = (count(DiscussionReply, 1), count(DiscussionReply, 7))
+    last = newest[0].created_at.strftime("%d %b %H:%M UTC") if newest and newest[0].created_at else "none yet"
+    facts = [["Posts (24 h / 7 days)", f"{posts[0]} / {posts[1]}"], ["Replies (24 h / 7 days)", f"{replies[0]} / {replies[1]}"],
+             ["Newest post", last], ["Feed loads in", f"{feed_seconds * 1000:.0f} ms"]]
+    detail = (f"In the last 24 hours {posts[0]} post(s) and {replies[0]} reply(ies); last 7 days {posts[1]} and "
+              f"{replies[1]}. The feed loaded in {feed_seconds * 1000:.0f} ms.")
+    # 3. A slow feed needs attention; few posts is a fact, not a fault.
+    if feed_seconds > FEED_SLOW_SECONDS:
+        return WARN, detail, {"facts": facts, "fix": "The feed is slow: the database may be busy or need an index."}
+    return OK, detail, {"facts": facts}
+
+
 # ── Data integrity: the records agree with each other ────────────────────────
 
 def _chops_integrity(db: Session):
     """Chops given as the rules say (api/services/chops_ledger.py): every
-    plan month that has started is given, a refunded payment's chops are
-    taken back, and nobody's balance is below zero."""
+    paid subscription got its plan chops once, a refunded payment's chops
+    are taken back, and nobody's balance is below zero."""
     from api.services import chops_ledger
     from database.pg_models import ChopsAward, Subscriptions, User
     now = datetime.now(UTC)
     problems, facts = [], []
-    # 1. Plan months owed: a paid plan month started over 2 hours ago (the job runs hourly) and not given.
+    # 1. Paid subscriptions (paid over an hour ago) that never got their plan chops.
     owed = 0
     for payment in db.query(Subscriptions).filter(
-            Subscriptions.status.in_(chops_ledger.PAID_STATUSES), Subscriptions.created_at >= chops_ledger.LEDGER_START):
+            Subscriptions.status.in_(chops_ledger.PAID_STATUSES), Subscriptions.created_at >= chops_ledger.LEDGER_START,
+            Subscriptions.created_at < now - timedelta(hours=1)):
         if not chops_ledger.is_paid(payment) or chops_ledger.plan_tier_of(payment) is None:
             continue
-        given = db.query(ChopsAward).filter_by(subscription_id=payment.id, reason="plan_month").count()
-        if chops_ledger.months_due(payment, now - timedelta(hours=2)) > given:
+        if not db.query(ChopsAward).filter_by(subscription_id=payment.id, reason="plan").count():
             owed += 1
     if owed:
-        problems.append(f"{owed} paid plan(s) are owed a month of chops (the hourly job should have given it)")
+        problems.append(f"{owed} paid subscription(s) did not get their plan chops")
     # 2. Refunded or disputed payments whose chops weren't taken back.
     kept = db.query(ChopsAward).join(Subscriptions, ChopsAward.subscription_id == Subscriptions.id).filter(
         Subscriptions.status.in_(("refunded", "disputed")), ChopsAward.reversed_at.is_(None)).count()
@@ -380,15 +459,15 @@ def _chops_integrity(db: Session):
     given_today = dict(db.query(ChopsAward.reason, func.sum(ChopsAward.amount)).filter(
         ChopsAward.created_at > now - timedelta(days=1), ChopsAward.reversed_at.is_(None)).group_by(ChopsAward.reason).all())
     labels = {"signup": "Sign-up (50)", "referred_signup": "Sign-up with a code (80)", "referrer": "Referrer (80)",
-              "plan_month": "Plan months", "referral_subscription": "Referral paid (20)"}
+              "plan": "Paid subscriptions", "referral_subscription": "Referral paid (20)"}
     facts = [[f"Given in 24 h: {labels.get(k, k)}", f"{int(v or 0):,}"] for k, v in given_today.items()]
-    facts += [["Paid plans owed a month", str(owed)], ["Refunded awards not taken back", str(kept)],
+    facts += [["Paid subscriptions without their chops", str(owed)], ["Refunded awards not taken back", str(kept)],
               ["Members below 0 chops", str(negative)]]
     if problems:
         return (FAIL if kept or negative else WARN), "; ".join(problems) + ".", {
-            "facts": facts, "fix": "Owed months: check the 'Plan chops each month' job under Background jobs. "
-                                   "Refunds not taken back or balances below 0: a bug, tell the developer."}
-    return OK, "Every plan month that has started was given, refunds took their chops back, no balance is below 0.", {"facts": facts}
+            "facts": facts, "fix": "Plan chops are given when the payment goes through, so any of these is a bug "
+                                   "in the payment path: tell the developer (the ledger can award them safely)."}
+    return OK, "Every paid subscription got its plan chops, refunds took their chops back, no balance is below 0.", {"facts": facts}
 
 
 def _plans_match_payments(db: Session):
@@ -437,10 +516,10 @@ def _payments_integrity(db: Session):
         "facts": facts, "fix": "Open the Revenue page for the full payments health check."}
 
 
-def _background_jobs():
-    """Every watched background job is still running."""
+def _background_jobs(section: str = "all"):
+    """Every watched background job in a section (or all) is still running."""
     from api.services import monitoring
-    jobs = monitoring.jobs()
+    jobs = {name: info for name, info in monitoring.jobs().items() if section == "all" or section_of_job(name) == section}
     if not jobs:
         return OK, "No background jobs in this process (they run in the web server)."
     stopped = {name: info for name, info in jobs.items() if info["stopped"]}
@@ -479,30 +558,61 @@ def _meta():
     return OK, "Pixel and Conversions API are set up. No errors in the last 24 hours."
 
 
-async def run_health_checks(db: Session, live: bool = False) -> dict:
-    """Run every check, one after another. live=True also makes one tiny
-    real LLM call. Returns {status, checked_at, live, checks: [...]}."""
-    checks = [
-        await _check("database", "Database and pgvector", lambda: _database(db), db),
-        await _check("tools", "AI tools catalog", lambda: _tools_catalog(db), db),
-        await _check("embeddings", "Embedding model", _embedding_model),
-        await _check("micromodel", "Clarity micromodel", lambda: _micromodel(db), db),
-        await _check("examples", "Trusted examples", lambda: _trusted_examples(db), db),
-        await _check("teacher", "Micromodel teacher job", lambda: _teacher_job(db), db),
-        await _check("llm", "LLM (xAI Grok)", lambda: _llm(live)),
-        await _check("files", "File and image reading", _file_readers),
-        await _check("cache", "Cache", _cache),
-        await _check("checkups", "Account check-ups", lambda: _account_checkups(db), db),
-        await _check("ad_checkups", "Ad check-ups", lambda: _ad_checkups(db), db),
-        await _check("errors", "Server errors", _server_errors),
-        await _check("jobs", "Background jobs", _background_jobs),
-        await _check("email", "Email", _email),
-        await _check("meta", "Meta tracking", _meta),
-        # Data integrity: the records agree with each other.
-        await _check("chops", "Chops", lambda: _chops_integrity(db), db, group="integrity"),
-        await _check("plans", "Plans match payments", lambda: _plans_match_payments(db), db, group="integrity"),
-        await _check("payments", "Payments and payouts", lambda: _payments_integrity(db), db, group="integrity"),
+SECTIONS = ("engine", "buildroom", "integrity")
+
+
+def _section_checks(section: str, db: Session, live: bool) -> list[tuple]:
+    """The checks of one section: (key, name, function, needs the db)."""
+    if section == "engine":
+        return [
+            ("database", "Database and pgvector", lambda: _database(db), True),
+            ("tools", "AI tools catalog", lambda: _tools_catalog(db), True),
+            ("embeddings", "Embedding model", _embedding_model, False),
+            ("micromodel", "Clarity micromodel", lambda: _micromodel(db), True),
+            ("examples", "Trusted examples", lambda: _trusted_examples(db), True),
+            ("teacher", "Micromodel teacher job", lambda: _teacher_job(db), True),
+            ("llm", "LLM (xAI Grok)", lambda: _llm(live), False),
+            ("files", "File and image reading", _file_readers, False),
+            ("cache", "Cache", _cache, False),
+            ("checkups", "Account check-ups (Decision Engine)", lambda: _account_checkups(db), True),
+            ("ad_checkups", "Ad check-ups (lavoo.io/checkup)", lambda: _ad_checkups(db), True),
+            ("errors", "Check-up errors", lambda: _server_errors("engine"), False),
+            ("jobs", "Check-up background jobs", lambda: _background_jobs("engine"), False),
+            ("email", "Email (\"Email me my check-up\")", _email, False),
+            ("meta", "Meta tracking (ad page)", _meta, False),
+        ]
+    if section == "buildroom":
+        return [
+            ("buildroom_activity", "Build Room activity and feed speed", lambda: _buildroom_activity(db), True),
+            ("buildroom_errors", "Build Room errors", lambda: _server_errors("buildroom"), False),
+            ("buildroom_jobs", "Build Room background jobs", lambda: _background_jobs("buildroom"), False),
+        ]
+    return [
+        ("chops", "Chops", lambda: _chops_integrity(db), True),
+        ("plans", "Plans match payments", lambda: _plans_match_payments(db), True),
+        ("payments", "Payments and payouts", lambda: _payments_integrity(db), True),
+        ("other_errors", "Errors on other pages", lambda: _server_errors("integrity"), False),
+        ("other_jobs", "Other background jobs", lambda: _background_jobs("integrity"), False),
     ]
+
+
+async def run_health_checks(db: Session, live: bool = False, section: str = "engine") -> dict:
+    """Run one section's checks ("engine", "buildroom", "integrity", or
+    "all" for the alert job), one after another. live=True also makes one
+    tiny real LLM call. Returns {status, checked_at, live, section, checks,
+    log}; log is the check-up log (engine only)."""
+    # 1. Each check of the section(s), labelled with its section.
+    checks = []
+    for name in (SECTIONS if section == "all" else (section,)):
+        for key, label, fn, uses_db in _section_checks(name, db, live):
+            checks.append(await _check(key, label, fn, db if uses_db else None, group=name))
+    # 2. The check-up log: every check-up with Passed or Failed.
+    try:
+        log = checkup_log(db) if section in ("engine", "all") else []
+    except Exception:  # the checks still show if the log can't be read
+        db.rollback()
+        log = []
     db.rollback()  # end the read-only transaction
     overall = max((c["status"] for c in checks), key=_RANK.__getitem__)
-    return {"status": overall, "checked_at": datetime.now(UTC).isoformat(), "live": live, "checks": checks}
+    return {"status": overall, "checked_at": datetime.now(UTC).isoformat(), "live": live,
+            "section": section, "checks": checks, "log": log}

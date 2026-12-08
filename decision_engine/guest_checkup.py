@@ -322,6 +322,26 @@ def teaser_from_data(data: dict) -> dict:
     }
 
 
+def save_teaser(db: Session, checkup_id: int, shown: dict) -> None:
+    """Keep the early result the visitor was just shown, so emailing it and
+    the resume link work before (or without) the full analysis. Never raises:
+    the page already has its result."""
+    try:
+        db.query(GuestCheckup).filter(GuestCheckup.id == checkup_id).update({"teaser": shown})
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def shown_teaser(db: Session, row: GuestCheckup) -> dict | None:
+    """What to send or show for a check-up: the full analysis's teaser once it
+    is saved, else the early one the visitor saw (None if neither exists)."""
+    analysis = db.get(BusinessAnalysis, row.analysis_id) if row.analysis_id else None
+    if analysis is not None:
+        return teaser(analysis)
+    return row.teaser or None
+
+
 def find(db: Session, token: str) -> GuestCheckup | None:
     """The guest checkup for a token, or None."""
     return db.query(GuestCheckup).filter(GuestCheckup.token == token).first() if token else None

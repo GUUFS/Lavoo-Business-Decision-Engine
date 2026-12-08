@@ -431,6 +431,58 @@ def test_status_shows_running_and_failed_without_a_teaser(db):
         public_checkup.get_checkup("not-a-real-token-123", db)
 
 
+def test_the_early_result_can_be_emailed_while_running_and_after_a_restart(db, monkeypatch):
+    """The ad page shows an early result before the full analysis is saved.
+    "Email me my check-up" used to answer "can't be found" then (8 December
+    2026). Now the early result is kept and can be emailed and reopened."""
+    sent = []
+    from emailing.email_service import email_service
+    monkeypatch.setattr(email_service, "send_checkup_summary", lambda to, shown, link: sent.append(shown))
+    early = {"primary_problem": {"title": "Slow follow-up"}, "action_plan_titles": ["Reply within an hour"]}
+    # 1. Still running, with the early result already shown.
+    row = guest_checkup.start(db, "Grow my shop please", "v-early", "ip-e")
+    guest_checkup.save_teaser(db, row.id, early)
+    assert public_checkup.get_checkup(row.token, db)["data"]["teaser"] == early
+    tasks = BackgroundTasks()
+    public_checkup.email_checkup(row.token, public_checkup.EmailRequest(email="a@example.com"), tasks, db)
+    asyncio.run(tasks())
+    assert sent == [early]
+    # 2. The server restarted mid-run: it failed, but the visitor's result still sends.
+    guest_checkup.finish(db, row.id, error="Never finished (the server restarted mid-run)")
+    assert public_checkup.get_checkup(row.token, db)["data"] == {
+        "token": row.token, "status": "failed", "claimed": False, "teaser": early}
+    tasks = BackgroundTasks()
+    public_checkup.email_checkup(row.token, public_checkup.EmailRequest(email="a@example.com"), tasks, db)
+    asyncio.run(tasks())
+    assert sent == [early, early]
+
+
+def test_a_check_up_with_nothing_shown_still_cannot_be_emailed(db):
+    row = guest_checkup.start(db, "Grow my shop please", "v-none", "ip-n")
+    with pytest.raises(HTTPException) as caught:
+        public_checkup.email_checkup(row.token, public_checkup.EmailRequest(email="a@example.com"), BackgroundTasks(), db)
+    assert caught.value.status_code == 404
+
+
+def test_shutdown_waits_for_running_check_ups(monkeypatch):
+    """A deploy stops the old server: it now lets running check-ups finish
+    (up to a limit) instead of cutting them off."""
+    from api import main
+    finished = []
+
+    async def go():
+        async def checkup():
+            await asyncio.sleep(0.05)
+            finished.append("done")
+        task = asyncio.create_task(checkup())
+        public_checkup._running.add(task)
+        try:
+            return await main._wait_for_running_checkups(limit=2)
+        finally:
+            public_checkup._running.discard(task)
+    assert asyncio.run(go()) == 1 and finished == ["done"]
+
+
 # ── Browser failures and Meta events ────────────────────────────────────────
 
 def test_the_page_can_report_a_failure(db):
