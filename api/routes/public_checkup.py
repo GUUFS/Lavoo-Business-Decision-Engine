@@ -223,12 +223,19 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
         """The teaser, as soon as the problems and plan titles are ready: the
         visitor doesn't wait for the roadmap, the tool matching or the save
         (claim() waits for those instead)."""
-        await queue.put(("result", {"token": token, "teaser": guest_checkup.teaser_from_data(data)}))
+        early = guest_checkup.teaser_from_data(data)
+        await queue.put(("result", {"token": token, "teaser": early}))
         shown["teaser"] = True
+        # Kept on the row: emailing it and the resume link work from now on.
+        guest_checkup.save_teaser(task_db_ref["db"], checkup_id, early)
+
+    # The analysis's own session, also used to save the early result.
+    task_db_ref: dict = {"db": None}
 
     async def run():
         """4. The normal analysis, saved with no owner, in its own session."""
         task_db = _task_session()
+        task_db_ref["db"] = task_db
         try:
             # The business's page (12 s at most); its text goes in the notes.
             found_link = None
@@ -321,12 +328,13 @@ def get_checkup(token: str, db: Session = Depends(get_db)):
     status = "running" if row.status == "started" else row.status
     data = {"token": token, "status": status, "claimed": row.status == "claimed", "teaser": None}
     if status in ("running", "failed"):
+        # The early result, if the visitor was already shown one.
+        data["teaser"] = row.teaser or None
         return {"success": True, "data": data}
     # 3. Finished: the teaser (its analysis may have been deleted since).
-    analysis = db.get(BusinessAnalysis, row.analysis_id) if row.analysis_id else None
-    if analysis is None:
+    data["teaser"] = guest_checkup.shown_teaser(db, row)
+    if data["teaser"] is None:
         raise HTTPException(status_code=404, detail="This check-up can't be found. Run a new one.")
-    data["teaser"] = guest_checkup.teaser(analysis)
     return {"success": True, "data": data}
 
 
@@ -340,10 +348,11 @@ def email_checkup(token: str, body: EmailRequest, background_tasks: BackgroundTa
     5 December 2026). At most 3 emails per check-up.
     """
     from emailing.email_service import email_service
-    # 1. A finished check-up.
+    # 1. A check-up whose result the visitor has seen: the full one once it is
+    #    saved, else the early one (it can be emailed while the rest finishes).
     row = guest_checkup.find(db, token)
-    analysis = db.get(BusinessAnalysis, row.analysis_id) if row and row.analysis_id else None
-    if analysis is None:
+    shown = guest_checkup.shown_teaser(db, row) if row else None
+    if shown is None:
         raise HTTPException(status_code=404, detail="This check-up can't be found. Run a new one.")
     # 2. Not too many times (the address can't be used to send mail at will).
     if (row.emailed_count or 0) >= 3:
@@ -353,7 +362,7 @@ def email_checkup(token: str, body: EmailRequest, background_tasks: BackgroundTa
     db.commit()
     # 3. Sent after the answer, with a link that opens this check-up again.
     resume = f"{email_service.frontend_url}/checkup?resume={token}"
-    background_tasks.add_task(email_service.send_checkup_summary, str(body.email), guest_checkup.teaser(analysis), resume)
+    background_tasks.add_task(email_service.send_checkup_summary, str(body.email), shown, resume)
     return {"success": True, "message": f"Sent to {body.email}. Check your inbox (and spam folder) in a minute."}
 
 

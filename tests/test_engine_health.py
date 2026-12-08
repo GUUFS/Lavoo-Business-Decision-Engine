@@ -60,10 +60,11 @@ def test_healthy_engine_reports_ok_everywhere(db, monkeypatch):
     result = asyncio.run(run_health_checks(db))
     checks = by_key(result)
 
+    # Engine Health holds only what check-ups need (8 December 2026).
     assert set(checks) == {"database", "tools", "embeddings", "micromodel", "examples",
                            "teacher", "llm", "files", "cache", "checkups", "ad_checkups",
-                           "errors", "jobs", "email", "meta", "chops", "plans", "payments"}
-    assert {c["group"] for c in result["checks"] if c["key"] in ("chops", "plans", "payments")} == {"integrity"}
+                           "errors", "jobs", "email", "meta"}
+    assert {c["group"] for c in result["checks"]} == {"engine"}
     not_ok = {k: c["detail"] for k, c in checks.items() if c["status"] != "ok"}
     assert not_ok == {}
     assert result["status"] == "ok"
@@ -85,7 +86,7 @@ def test_problems_are_reported_not_crashed(db, monkeypatch):
     assert checks["tools"]["status"] == "fail" and "none have embeddings" in checks["tools"]["detail"]
     assert checks["teacher"]["status"] == "fail" and "LLM down" in checks["teacher"]["detail"]
     assert checks["checkups"]["status"] == "fail"       # the last 3 all failed
-    assert "4 account check-ups ran: 1 finished, 3 failed" in checks["checkups"]["detail"]
+    assert "4 account check-ups ran: 1 passed, 3 failed" in checks["checkups"]["detail"]
     assert checks["checkups"]["runs"][0]["error"] == "xAI 503"
 
 
@@ -128,13 +129,13 @@ def test_one_failed_ad_check_up_in_three_needs_attention_not_broken(db):
                         created_at=datetime.now(UTC) - timedelta(hours=3)))
     db.flush()
     account, ad = health._account_checkups(db), health._ad_checkups(db)
-    # 1. Account check-ups: both finished, with the time each took.
+    # 1. Account check-ups: both passed, with the time each took.
     assert account[0] == "ok"
-    assert account[1].startswith("In the last 24 hours 2 account check-ups ran: 2 finished, 0 failed.")
-    assert ["Time to finish (typical / slowest, 7 days)", "48 s / 48 s"] in account[2]["facts"]
+    assert account[1].startswith("In the last 24 hours 2 account check-ups ran: 2 passed, 0 failed.")
+    assert ["Time to pass (typical / slowest, 7 days)", "48 s / 48 s"] in account[2]["facts"]
     # 2. Ad check-ups: one failed, so "needs attention", with the reason listed.
     assert ad[0] == "warn"
-    assert ad[1].startswith("In the last 24 hours 1 ad check-ups ran: 0 finished, 1 failed.")
+    assert ad[1].startswith("In the last 24 hours 1 ad check-ups ran: 0 passed, 1 failed.")
     assert ad[2]["runs"][0] == {"at": ad[2]["runs"][0]["at"], "status": "Failed", "seconds": None,
                                 "error": "Stage 3 timed out"}
 
@@ -145,12 +146,12 @@ def test_many_failures_in_a_day_is_not_working(db):
         db.add(CheckupUsage(user_id=user.id, status=status, created_at=datetime.now(UTC) - timedelta(minutes=10 + i)))
     db.flush()
     status, detail, extra = health._account_checkups(db)
-    assert status == "fail" and "(57% worked)" in detail and extra["fix"]
+    assert status == "fail" and "(57% passed)" in detail and extra["fix"]
 
 
 # ── Data integrity ───────────────────────────────────────────────────────────
 
-def test_chops_integrity_finds_refunds_not_taken_back_and_owed_months(db, monkeypatch):
+def test_chops_integrity_finds_refunds_not_taken_back_and_missing_plan_chops(db, monkeypatch):
     from decimal import Decimal
 
     from api.services import chops_ledger
@@ -169,15 +170,17 @@ def test_chops_integrity_finds_refunds_not_taken_back_and_owed_months(db, monkey
         db.add(sub)
         db.flush()
         return sub
-    # 1. A paid quarterly plan 40 days in, given only month 1 (month 2 is owed).
+    # 1. A paid subscription that never got its plan chops.
     paid = payment("completed")
-    db.add(ChopsAward(user_id=user.id, amount=3000, reason="plan_month", subscription_id=paid.id, month_number=1))
-    db.flush()
     status, detail, extra = health._chops_integrity(db)
-    assert status == "warn" and "1 paid plan(s) are owed a month of chops" in detail
+    assert status == "warn" and "1 paid subscription(s) did not get their plan chops" in detail
+    # Given once: nothing missing (whatever its length).
+    db.add(ChopsAward(user_id=user.id, amount=3000, reason="plan", subscription_id=paid.id, month_number=1))
+    db.flush()
+    assert health._chops_integrity(db)[0] == "ok"
     # 2. A refunded payment whose chops are still there: not working.
     refunded = payment("refunded", plan="monthly")
-    db.add(ChopsAward(user_id=user.id, amount=3000, reason="plan_month", subscription_id=refunded.id, month_number=1))
+    db.add(ChopsAward(user_id=user.id, amount=3000, reason="plan", subscription_id=refunded.id, month_number=1))
     db.flush()
     status, detail, extra = health._chops_integrity(db)
     assert status == "fail" and "1 award(s) from refunded payments were not taken back" in detail
@@ -202,3 +205,42 @@ def test_the_payout_check_shows_its_last_result_without_calling_the_providers(db
         status, detail, extra = health._payments_integrity(db)
     assert status == "fail" and detail.startswith("1 of 2 payment and payout checks need attention (checked 2026-12-08 10:00")
     assert extra["facts"] == [["Stripe transactions recorded", "1 missing"]]
+
+
+# ── Sections: Engine Health, Build Room Health, Data Integrity ───────────────
+
+def test_build_room_and_integrity_have_their_own_sections(db):
+    seed_healthy_engine(db)
+    build = asyncio.run(run_health_checks(db, section="buildroom"))
+    assert [c["key"] for c in build["checks"]] == ["buildroom_activity", "buildroom_errors", "buildroom_jobs"]
+    assert build["log"] == []
+    records = asyncio.run(run_health_checks(db, section="integrity"))
+    assert [c["key"] for c in records["checks"]] == ["chops", "plans", "payments", "other_errors", "other_jobs"]
+    # The alert job checks all three.
+    every = asyncio.run(run_health_checks(db, section="all"))
+    assert {c["group"] for c in every["checks"]} == {"engine", "buildroom", "integrity"}
+
+
+def test_a_failed_build_room_page_is_not_an_engine_error():
+    from api.services import monitoring
+    monitoring._errors.clear()
+    monitoring._failed_requests.clear()
+    monitoring.record_request("GET", "/api/community/discussions/12", 500)
+    assert health._server_errors("engine")[0] == "ok"
+    status, _, extra = health._server_errors("buildroom")
+    assert status == "warn" and extra["facts"] == [["Failed: GET /api/community/discussions/{id}", "1 time(s)"]]
+    monitoring._failed_requests.clear()
+
+
+def test_the_check_up_log_says_passed_or_failed_for_both_pages(db):
+    from database.pg_models import GuestCheckup
+    user = seed_healthy_engine(db)
+    now = datetime.now(UTC)
+    db.add(CheckupUsage(user_id=user.id, status="failed", error="xAI 503", created_at=now - timedelta(minutes=1)))
+    db.add(GuestCheckup(token="t-log-1", business_goal="Grow my shop", status="completed",
+                        created_at=now - timedelta(minutes=5), finished_at=now - timedelta(minutes=4)))
+    db.flush()
+    log = health.checkup_log(db)
+    assert [(r["kind"], r["status"], r["error"]) for r in log[:3]] == [
+        ("Decision Engine", "Failed", "xAI 503"), ("Ad check-up page", "Passed", None), ("Decision Engine", "Passed", None)]
+    assert log[1]["seconds"] == 60

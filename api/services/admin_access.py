@@ -84,7 +84,7 @@ AREAS = [
      "description": "Suspicious accounts and referrals.",
      "paths": ["/control/fraud"]},
     {"key": "engine_health", "label": "Engine Health", "group": "System",
-     "description": "Health of the Decision Engine.",
+     "description": "Health pages: Engine Health (check-ups), Build Room Health and Data Integrity.",
      "paths": ["/business/engine"]},
     {"key": "micromodel", "label": "Micromodel", "group": "System",
      "description": "Micromodel training, exams and tool discovery.",

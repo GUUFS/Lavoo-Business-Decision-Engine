@@ -539,15 +539,20 @@ def get_clarity_teacher_activity(
 @router.get("/engine/health")
 async def get_engine_health(
     live: bool = False,
+    section: str = "engine",
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
-    """Admin: is every part of the Decision Engine working? Database,
-    tools catalog, embedding model, micromodel, teacher job, LLM, file
-    readers, cache and recent checkup failures (decision_engine/health.py).
+    """Admin health checks (decision_engine/health.py), one section a page:
+    engine (Engine Health: everything a check-up needs, and the check-up
+    log), buildroom (Build Room Health) or integrity (Data Integrity).
     live=true also makes one tiny real LLM call."""
-    from decision_engine.health import run_health_checks
-    return {"success": True, "data": await run_health_checks(db, live=live)}
+    from decision_engine.health import SECTIONS, run_health_checks
+    # 1. Only the three known sections.
+    if section not in SECTIONS:
+        raise HTTPException(status_code=400, detail=f"section must be one of {', '.join(SECTIONS)}")
+    # 2. That section's checks.
+    return {"success": True, "data": await run_health_checks(db, live=live, section=section)}
 
 
 @router.get("/checkups/allowance")

@@ -37,6 +37,8 @@ _AREAS = [
     ("payments", ("subscriptions", "stripe", "flutterwave", "paypal", "payout", "commission", "revenue", "refund")),
     ("email", ("emailing", "email")),
     ("meta", ("meta_capi",)),
+    # The Build Room comes before check-ups (a post can mention a check-up).
+    ("buildroom", ("community", "buildroom", "voo_bot", "voo-bot", "discussion")),
     ("checkups", ("decision_engine", "analyzer", "guest-checkup", "checkup")),
     ("micromodel", ("clarity", "micromodel", "exam-job", "teacher")),
     ("auth", ("auth", "login")),
@@ -197,9 +199,10 @@ async def run_health_alert_job():
     await asyncio.sleep(120)
     while True:
         try:
-            # 2. The same checks as the Engine Health page (no live LLM call).
+            # 2. The checks of all three admin pages (Engine Health, Build
+            #    Room Health, Data Integrity), with no live LLM call.
             with SessionLocal() as db:
-                result = await run_health_checks(db)
+                result = await run_health_checks(db, section="all")
             # 3. Email only what changed.
             broken, fixed = alerts_for(result["checks"])
             if broken:

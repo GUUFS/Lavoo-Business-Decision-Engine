@@ -93,8 +93,8 @@ def _as_utc(dt: "datetime | None") -> "datetime | None":
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
-# Plan chops (Pro 3,000 and Premium 5,000 a month) now live in
-# api/services/chops_ledger.py (PLAN_MONTH_CHOPS), with every other award.
+# Plan chops (Pro 3,000 and Premium 5,000 per paid subscription) live in
+# api/services/chops_ledger.py (PLAN_CHOPS), with every other award.
 
 # A payment is "real" for chops/stats purposes under a different word per
 # provider (Flutterwave writes "successful", Stripe "completed") — same set
@@ -346,14 +346,13 @@ class CommissionService:
     @staticmethod
     def _award_plan_signup_chops(subscription, db: Session) -> None:
         """The chops a payment earns (api/services/chops_ledger.py):
-          - the subscriber: their plan's chops for each month the payment
-            covers (Pro 3,000, Premium 5,000 a month, as the pricing page
-            says); the first month now, the rest by the hourly job;
+          - the subscriber: their plan's chops once for this subscription,
+            whatever its length (Pro 3,000, Premium 5,000);
           - the referrer, if this subscriber joined with their code: 20.
         Each is recorded against this payment, so a webhook that arrives
         twice gives nothing extra and a refund takes back exactly these."""
         from api.services import chops_ledger
-        chops_ledger.grant_due_plan_months(db, subscription)
+        chops_ledger.grant_plan_chops(db, subscription)
         chops_ledger.award_referral_subscription(db, subscription)
 
     @staticmethod
