@@ -1,5 +1,5 @@
 """
-A starter set of 30 exam questions for the micromodel's weekly exam
+A starter set of 42 exam questions for the micromodel's weekly exam
 (decision_engine/micromodel_exam.py), added from the admin Micromodel page
 with "Add starter questions".
 
@@ -11,9 +11,10 @@ The right answers follow the same rule the LLM uses to decide whether to ask
     to choose between options that aren't named always needs asking.
   - DON'T ASK when both are there, even if more detail would be nice.
 
-15 are "ask" and 15 "don't ask", so the exam tests both mistakes (asking
+21 are "ask" and 21 "don't ask", so the exam tests both mistakes (asking
 when it shouldn't and not asking when it should). Some prompts are the ones
-the team tested by hand. An admin can remove any question they disagree
+the team tested by hand; the last 12 are reworded from real checkups the
+LLM teacher disagreed with. An admin can remove any question they disagree
 with, and add their own.
 """
 from sqlalchemy import func
@@ -118,6 +119,54 @@ STARTER_QUESTIONS: list[tuple[str, bool, list[str], str]] = [
      "but most never answer my calls.", False, [], "Business, deal rate, lead cost and where it breaks."),
     ("Our school has 180 students and room for 300. Fees are N150k a term and parents say we're too expensive "
      "compared with the school nearby.", False, [], "Business, capacity, price and the objection."),
+
+    # ── Real-world cases (added 9 December 2026) ──
+    # Reworded from live checkups the LLM teacher disagreed with, so the exam
+    # tests the mistakes the micromodel actually made. Users' own words are
+    # not copied.
+    # It SHOULD ask:
+    ("I want to build a mobile game that makes money but I don't know what kind of game to make", True,
+     ["Who do you picture playing your game (age, country, phone or PC), and which kinds of games do you know well?",
+      "How much money and time a week can you put in to start, and do you need it to earn quickly?"],
+     "Real case. A new idea with no niche: ask who it's for and the budget, never revenue."),
+    ("I'd like to start a snail farming business in Lagos but I don't know where to start", True,
+     ["How much starting money or land do you already have?",
+      "Who do you plan to sell to (restaurants, markets, homes), and have you spoken to any of them?"],
+     "Real case. A named new business: ask capital and buyers, not monthly revenue."),
+    ("I want to make money clipping videos on Instagram but I'm a complete beginner", True,
+     ["How much time and money a week can you put into this?",
+      "Do you already have an Instagram account with followers or posts?"],
+     "Real case. A beginner with a new side hustle: nothing is sold yet, so don't ask what they sell."),
+    ("I want to start a football scouting agency", True,
+     ["What exactly will the agency offer, and who will pay for it (players, parents, clubs)?",
+      "How much money and time can you put in, and do you already know players or clubs?"],
+     "Real case. The business is named but not what it sells or the budget."),
+    ("People download my app but never come back after the first day", True,
+     ["What does your app do, and who is it for?",
+      "Out of every 10 people who sign up, how many are still using it a week later?"],
+     "Real case. An app's users 'come back', they don't 'buy again'; and what the app does is missing."),
+    ("Please review my property listing website, I think the branding is off", True,
+     ["How many active users or new listings does the site get a month?",
+      "Which branding problems have you noticed (logo, colours, wording), and what have you changed so far?"],
+     "Real case. A platform is measured in users and listings, not 'revenue for your real estate'."),
+    # It should NOT ask:
+    ("I make cooking videos on YouTube with 50,000 subscribers but my views have dropped by half this year.",
+     False, [], "Real case. A creator with a clear audience size and the size of the drop: enough to diagnose."),
+    ("I run a bakery making 1,600 loaves a day for about 15 bulk buyers. Costs take more than 80% of what we "
+     "make, and I want to reach 5,000 loaves a day while keeping costs down.",
+     False, [], "Real case. Business, volume, buyers, cost share and target are all there."),
+    ("My cake and pastry shop gets about 100 walk-in customers a month. I want customers from other places, "
+     "and I'm thinking of building a website and running social media ads.",
+     False, [], "Real case. Business, a number and the options they're weighing."),
+    ("I run a small game studio with 2 games on the Play Store, 40,000 downloads in total and $600 a month "
+     "from ads. I want our third game to earn more.",
+     False, [], "A game business with real numbers: no need to ask who it's for."),
+    ("I want to start a snail farm in Lagos. I have N2m and half a plot of land, and three restaurants on the "
+     "Island have said they would buy from me.",
+     False, [], "A new business with capital, land and buyers already named."),
+    ("I have N500k and 10 hours a week. Should I sell phone accessories on Instagram or start a laundry "
+     "pickup service in my estate?",
+     False, [], "A choice where both options and the budget and time are given."),
 ]
 
 
