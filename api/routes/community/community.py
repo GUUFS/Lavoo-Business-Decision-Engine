@@ -1766,6 +1766,197 @@ _TOPIC_SLUGS = {
     'general',
 }
 
+_CANONICAL_TOPICS = (
+    'what-worked',
+    'tool-recommendations',
+    'collaboration-offers',
+    'questions',
+    'shared-wins',
+    'resources',
+    'reflections',
+    'polls',
+    'general',
+)
+
+_TOPIC_ALIAS_MAP = {
+    'all': 'all',
+    'what-worked': 'what-worked',
+    'what_worked': 'what-worked',
+    'whatworked': 'what-worked',
+    'tool-recommendations': 'tool-recommendations',
+    'tool_recommendations': 'tool-recommendations',
+    'tools': 'tool-recommendations',
+    'tool-recommendation': 'tool-recommendations',
+    'collaboration-offers': 'collaboration-offers',
+    'collaboration_offers': 'collaboration-offers',
+    'collaboration': 'collaboration-offers',
+    'collaborations': 'collaboration-offers',
+    'questions': 'questions',
+    'question': 'questions',
+    'ask-the-community': 'questions',
+    'decision-help': 'questions',
+    'ask': 'questions',
+    'help': 'questions',
+    'inquiry': 'questions',
+    'advice': 'questions',
+    'shared-wins': 'shared-wins',
+    'shared_wins': 'shared-wins',
+    'wins': 'shared-wins',
+    'win': 'shared-wins',
+    'shared-win': 'shared-wins',
+    'resources': 'resources',
+    'resource': 'resources',
+    'reflections': 'reflections',
+    'reflection': 'reflections',
+    'mission_reflection': 'reflections',
+    'polls': 'polls',
+    'poll': 'polls',
+    'general': 'general',
+    'discussion': 'general',
+}
+
+_STORAGE_POST_TYPE_MAP = {
+    **_TOPIC_ALIAS_MAP,
+    'reflections': 'reflection',
+    'reflection': 'reflection',
+    'polls': 'poll',
+    'poll': 'poll',
+}
+
+
+def _normalize_canonical_topic(raw_topic: Optional[str]) -> str:
+    """Map aliases/plurals onto one of the 9 canonical topic slugs (or 'all')."""
+    cleaned = (raw_topic or "").strip().lower()
+    if not cleaned:
+        return "all"
+    if cleaned in _TOPIC_ALIAS_MAP:
+        return _TOPIC_ALIAS_MAP[cleaned]
+    compact = cleaned.replace("-", "").replace("_", "")
+    for key, canonical in _TOPIC_ALIAS_MAP.items():
+        if key.replace("-", "").replace("_", "") == compact:
+            return canonical
+    return cleaned
+
+
+def _classify_discussion_fields(
+    post_type: Optional[str],
+    title: Optional[str],
+    content: Optional[str],
+    poll_data: Any = None,
+    analysis_id: Any = None,
+    mission_task: Any = None,
+    channel_slug: Optional[str] = None,
+) -> str:
+    """Assign each discussion deterministically to one canonical Build Room topic."""
+    pt = (post_type or "").strip().lower()
+    ch = (channel_slug or "").strip().lower()
+
+    if poll_data or pt in ("poll", "polls") or ch in ("poll", "polls"):
+        return "polls"
+    if pt in ("reflection", "reflections", "mission_reflection") or analysis_id or mission_task or ch in ("reflection", "reflections"):
+        return "reflections"
+
+    mapped = _TOPIC_ALIAS_MAP.get(pt)
+    if mapped and mapped != "general":
+        return mapped
+
+    ch_mapped = _TOPIC_ALIAS_MAP.get(ch)
+    if pt in ("", "discussion", "general") and ch_mapped and ch_mapped != "general":
+        return ch_mapped
+
+    if pt in ("", "discussion", "general") and _is_question_discussion(
+        post_type=pt, title=title or "", content=content or ""
+    ):
+        return "questions"
+
+    return "general"
+
+
+def _classify_discussion_topic(d: CommunityDiscussion) -> str:
+    """Classify a CommunityDiscussion ORM row into its canonical Build Room topic."""
+    ch_slug = d.channel.slug if getattr(d, "channel", None) else None
+    return _classify_discussion_fields(
+        post_type=getattr(d, "post_type", None),
+        title=getattr(d, "title", None),
+        content=getattr(d, "content", None),
+        poll_data=getattr(d, "poll_data", None),
+        analysis_id=getattr(d, "analysis_id", None),
+        mission_task=getattr(d, "mission_task", None),
+        channel_slug=ch_slug,
+    )
+
+
+def _apply_discussion_visibility_filter(query, current_user: Optional[User]):
+    """Enforce consistent public vs. tagged_only discussion visibility across endpoints."""
+    is_mod_or_admin = bool(
+        current_user
+        and (getattr(current_user, "is_admin", False) or (getattr(current_user, "role", "") in ("moderator", "admin")))
+    )
+    if is_mod_or_admin:
+        return query
+    if current_user:
+        return query.filter(
+            or_(
+                CommunityDiscussion.visibility == "public",
+                CommunityDiscussion.visibility == None,
+                CommunityDiscussion.user_id == current_user.id,
+                func.cast(CommunityDiscussion.tagged_user_ids, String).contains(str(current_user.id)),
+            )
+        )
+    return query.filter(
+        or_(
+            CommunityDiscussion.visibility == "public",
+            CommunityDiscussion.visibility == None,
+        )
+    )
+
+
+async def _invalidate_feed_caches():
+    """Clear both feed and topic-count caches whenever discussions change."""
+    await delete_cached("community:discussions:*")
+    await delete_cached("community:topic_counts:*")
+
+
+def _compute_topic_counts(db: Session, current_user: Optional[User]) -> Dict[str, int]:
+    """Compute real database-backed counts per canonical Build Room topic."""
+    counts: Dict[str, int] = {slug: 0 for slug in _CANONICAL_TOPICS}
+    channel_slug_map = {
+        cid: slug
+        for cid, slug in db.query(CommunityChannel.id, CommunityChannel.slug).all()
+    }
+
+    rows = _apply_discussion_visibility_filter(
+        db.query(
+            CommunityDiscussion.post_type,
+            CommunityDiscussion.title,
+            CommunityDiscussion.content,
+            CommunityDiscussion.poll_data,
+            CommunityDiscussion.analysis_id,
+            CommunityDiscussion.mission_task,
+            CommunityDiscussion.channel_id,
+        ),
+        current_user,
+    ).all()
+
+    for p_type, title, content, poll_data, analysis_id, mission_task, channel_id in rows:
+        slug = _classify_discussion_fields(
+            post_type=p_type,
+            title=title,
+            content=content,
+            poll_data=poll_data,
+            analysis_id=analysis_id,
+            mission_task=mission_task,
+            channel_slug=channel_slug_map.get(channel_id),
+        )
+        counts[slug] = counts.get(slug, 0) + 1
+
+    mission_refs = _get_cached_mission_reflections(db)
+    if mission_refs:
+        counts["reflections"] = counts.get("reflections", 0) + len(mission_refs)
+
+    counts["all"] = sum(counts[slug] for slug in _CANONICAL_TOPICS)
+    return counts
+
 
 def _ensure_general_channel(db: Session) -> CommunityChannel:
     """Ensure a General channel exists in community_channels table."""
@@ -1909,15 +2100,8 @@ def _discussion_dict(
     has_liked = d.id in liked_ids if liked_ids is not None else False
     has_saved = d.id in saved_ids if saved_ids is not None else False
     post_type_val = getattr(d, 'post_type', None) or 'discussion'
-
-    # Return topic slug as a plain string so the frontend can filter by it directly.
-    # Generic 'discussion' posts fall back to the actual backend channel object.
-    if post_type_val == 'reflection':
-        channel_display: any = 'reflections'
-    elif post_type_val in _TOPIC_SLUGS:
-        channel_display = post_type_val
-    else:
-        channel_display = {"id": d.channel.id, "name": d.channel.name, "slug": d.channel.slug} if d.channel else None
+    resolved_topic = _classify_discussion_topic(d)
+    channel_display: Any = resolved_topic
 
     author_obj = None
     author_is_paid = False
@@ -2006,6 +2190,7 @@ def _discussion_dict(
         "chosen_reply_id": getattr(d, 'chosen_reply_id', None),
         "author": author_obj,
         "channel": channel_display,
+        "topic": resolved_topic,
         "recent_likers": recent_likers,
         "created_at": d.created_at.isoformat() if d.created_at else None,
         "updated_at": d.updated_at.isoformat() if d.updated_at else None,
@@ -2133,6 +2318,32 @@ def get_community_stats(
     except Exception as e:
         logger.error(f"Community stats error: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch community stats")
+
+
+@router.get("/topic-counts")
+async def get_community_topic_counts(
+    current_user: Optional[User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    """Return real database-backed Build Room post counts per canonical topic."""
+    try:
+        is_mod = bool(
+            current_user
+            and (getattr(current_user, "is_admin", False) or getattr(current_user, "role", "") in ("moderator", "admin"))
+        )
+        scope_key = "mod" if is_mod else (f"user:{current_user.id}" if current_user else "public")
+        cache_key = f"community:topic_counts:{scope_key}"
+        cached = await get_cached(cache_key)
+        if isinstance(cached, dict) and isinstance(cached.get("data"), dict):
+            return cached
+
+        counts = _compute_topic_counts(db, current_user)
+        response = {"success": True, "data": counts}
+        await set_cached(cache_key, response, ttl_seconds=60)
+        return response
+    except Exception as exc:
+        logger.error(f"Topic counts error: {exc}")
+        raise HTTPException(status_code=500, detail="Failed to fetch topic counts")
 
 
 @router.get("/weekly-insight")
@@ -2718,6 +2929,7 @@ async def get_discussions(
     request: Request,
     country: Optional[str] = Query(None),
     channel_id: Optional[int] = Query(None),
+    topic: Optional[str] = Query(None),
     limit: int = Query(20, le=100),
     offset: int = Query(0),
     current_user: Optional[User] = Depends(get_current_user_optional),
@@ -2726,7 +2938,14 @@ async def get_discussions(
     try:
         detected_country = _extract_country_code(request, explicit_country=country, current_user=current_user)
         geo_bucket = _resolve_geo_bucket(detected_country)
-        cache_key = f"community:discussions:geo:{geo_bucket}:ch:{channel_id}:lim:{limit}:off:{offset}"
+        normalized_topic = _normalize_canonical_topic(topic)
+        topic_filter = normalized_topic if (normalized_topic != "all" and normalized_topic in _CANONICAL_TOPICS) else None
+        is_mod = bool(
+            current_user
+            and (getattr(current_user, "is_admin", False) or getattr(current_user, "role", "") in ("moderator", "admin"))
+        )
+        vis_scope = "mod" if is_mod else (f"user:{current_user.id}" if current_user else "public")
+        cache_key = f"community:discussions:geo:{geo_bucket}:vis:{vis_scope}:ch:{channel_id}:top:{topic_filter or 'all'}:lim:{limit}:off:{offset}"
         cached = await get_cached(cache_key)
         if cached is not None:
             items = cached.get("data") if isinstance(cached, dict) else (cached if isinstance(cached, list) else None)
@@ -2824,35 +3043,64 @@ async def get_discussions(
                     return cached
 
         # Eager load user and channel relationships to eliminate N+1 queries
-        q = db.query(CommunityDiscussion).options(
-            joinedload(CommunityDiscussion.user),
-            joinedload(CommunityDiscussion.channel)
+        q = _apply_discussion_visibility_filter(
+            db.query(CommunityDiscussion).options(
+                joinedload(CommunityDiscussion.user),
+                joinedload(CommunityDiscussion.channel),
+            ),
+            current_user,
         )
         if channel_id:
-            q = q.filter_by(channel_id=channel_id)
+            q = q.filter(CommunityDiscussion.channel_id == channel_id)
 
-        # Enforce Tag-Gated Visibility:
-        # If visibility == 'tagged_only', post is visible ONLY IF user is author, tagged, or moderator/admin
-        is_mod_or_admin = bool(current_user and (current_user.is_admin or (getattr(current_user, 'role', '') in ('moderator', 'admin'))))
-        if not is_mod_or_admin:
-            if current_user:
-                q = q.filter(
-                    or_(
-                        CommunityDiscussion.visibility == 'public',
-                        CommunityDiscussion.visibility == None,
-                        CommunityDiscussion.user_id == current_user.id,
-                        func.cast(CommunityDiscussion.tagged_user_ids, String).contains(str(current_user.id))
-                    )
-                )
+        total_matching = None
+        if topic_filter:
+            channel_slug_map = {
+                cid: slug for cid, slug in db.query(CommunityChannel.id, CommunityChannel.slug).all()
+            }
+            candidate_q = _apply_discussion_visibility_filter(
+                db.query(
+                    CommunityDiscussion.id,
+                    CommunityDiscussion.post_type,
+                    CommunityDiscussion.title,
+                    CommunityDiscussion.content,
+                    CommunityDiscussion.poll_data,
+                    CommunityDiscussion.analysis_id,
+                    CommunityDiscussion.mission_task,
+                    CommunityDiscussion.channel_id,
+                ),
+                current_user,
+            )
+            if channel_id:
+                candidate_q = candidate_q.filter(CommunityDiscussion.channel_id == channel_id)
+            candidate_rows = candidate_q.order_by(
+                CommunityDiscussion.is_pinned.desc(),
+                CommunityDiscussion.created_at.desc(),
+            ).all()
+            matched_ids = [
+                rid
+                for rid, p_type, title, content, poll_data, analysis_id, mission_task, ch_id in candidate_rows
+                if _classify_discussion_fields(
+                    post_type=p_type,
+                    title=title,
+                    content=content,
+                    poll_data=poll_data,
+                    analysis_id=analysis_id,
+                    mission_task=mission_task,
+                    channel_slug=channel_slug_map.get(ch_id),
+                ) == topic_filter
+            ]
+            total_matching = len(matched_ids)
+            target_ids = matched_ids if topic_filter == "reflections" else matched_ids[offset:offset + limit]
+            if target_ids:
+                loaded_rows = q.filter(CommunityDiscussion.id.in_(target_ids)).all()
+                by_id = {row.id: row for row in loaded_rows}
+                discussions = [by_id[rid] for rid in target_ids if rid in by_id]
             else:
-                q = q.filter(
-                    or_(
-                        CommunityDiscussion.visibility == 'public',
-                        CommunityDiscussion.visibility == None
-                    )
-                )
+                discussions = []
+        else:
+            discussions = q.order_by(CommunityDiscussion.is_pinned.desc(), CommunityDiscussion.created_at.desc()).offset(offset).limit(limit).all()
 
-        discussions = q.order_by(CommunityDiscussion.is_pinned.desc(), CommunityDiscussion.created_at.desc()).offset(offset).limit(limit).all()
         # Batch-fetch likes and bookmarks to avoid N+1
         discussion_ids = [d.id for d in discussions]
         liked = {row[0] for row in db.query(DiscussionLike.discussion_id).filter(
@@ -2906,66 +3154,73 @@ async def get_discussions(
             for d in discussions
         ]
 
-        # The insight and reflection cards go on the first page only. Every
-        # page used to carry all of them (30 posts came with the same 47
-        # cards each time), so a second page repeated every card. The first
-        # page keeps them all: the Reflections tab and shared insight links
-        # look for them there.
-        first_page = offset == 0
-
-        # Fast cached mission roadmap reflections
-        cached_reflections = _get_cached_mission_reflections(db) if first_page else []
-        if cached_reflections:
-            result.extend(cached_reflections)
-
-        # Interleave Geo-Weighted Builder Insights & Decision Engine Reflections into the discussion stream (4 Standard : 1 Insight : 4 Standard : 1 Reflection)
-        try:
-            insight_cards = _get_geo_weighted_insights(db, geo_bucket) if first_page else []
-
-            std_posts = [p for p in result if p.get("type") != "mission_reflection"]
-            ref_posts = sorted(
-                [p for p in result if p.get("type") == "mission_reflection"],
-                key=lambda x: str(x.get("created_at") or ""),
-                reverse=True
+        if topic_filter == "reflections":
+            if not channel_id:
+                cached_reflections = _get_cached_mission_reflections(db)
+                if cached_reflections:
+                    result.extend(cached_reflections)
+                    total_matching = (total_matching or 0) + len(cached_reflections)
+            result.sort(
+                key=lambda item: (bool(item.get("pinned")), _coerce_utc_datetime(item.get("created_at"))),
+                reverse=True,
             )
+            result = result[offset:offset + limit]
+        elif topic_filter is None:
+            # Fast cached mission roadmap reflections
+            cached_reflections = _get_cached_mission_reflections(db)
+            if cached_reflections:
+                result.extend(cached_reflections)
 
-            if (insight_cards or ref_posts) and std_posts:
-                interleaved = []
-                std_i, ins_i, ref_i = 0, 0, 0
-                cycle = 0
+            # Interleave Geo-Weighted Builder Insights & Decision Engine Reflections into the discussion stream (4 Standard : 1 Insight : 4 Standard : 1 Reflection)
+            try:
+                insight_cards = _get_geo_weighted_insights(db, geo_bucket)
 
-                while std_i < len(std_posts) or ins_i < len(insight_cards) or ref_i < len(ref_posts):
-                    # 1. Add up to 4 standard posts
-                    for _ in range(4):
-                        if std_i < len(std_posts):
-                            interleaved.append(std_posts[std_i])
-                            std_i += 1
+                std_posts = [p for p in result if p.get("type") != "mission_reflection"]
+                ref_posts = sorted(
+                    [p for p in result if p.get("type") == "mission_reflection"],
+                    key=lambda x: str(x.get("created_at") or ""),
+                    reverse=True
+                )
 
-                    # 2. Alternating cadence: Even cycle = Insight, Odd cycle = Decision Engine Reflection
-                    if cycle % 2 == 0:
-                        if ins_i < len(insight_cards):
-                            interleaved.append(insight_cards[ins_i % len(insight_cards)])
-                            ins_i += 1
-                        elif ref_i < len(ref_posts):
-                            interleaved.append(ref_posts[ref_i])
-                            ref_i += 1
-                    else:
-                        if ref_i < len(ref_posts):
-                            interleaved.append(ref_posts[ref_i])
-                            ref_i += 1
-                        elif ins_i < len(insight_cards):
-                            interleaved.append(insight_cards[ins_i % len(insight_cards)])
-                            ins_i += 1
+                if (insight_cards or ref_posts) and std_posts:
+                    interleaved = []
+                    std_i, ins_i, ref_i = 0, 0, 0
+                    cycle = 0
 
-                    cycle += 1
-                    if std_i >= len(std_posts) and ins_i >= len(insight_cards) and ref_i >= len(ref_posts):
-                        break
+                    while std_i < len(std_posts) or ins_i < len(insight_cards) or ref_i < len(ref_posts):
+                        # 1. Add up to 4 standard posts
+                        for _ in range(4):
+                            if std_i < len(std_posts):
+                                interleaved.append(std_posts[std_i])
+                                std_i += 1
 
-                result = interleaved
-        except Exception as interleave_err:
-            logger.warning(f"Feed interleaving error: {interleave_err}")
+                        # 2. Alternating cadence: Even cycle = Insight, Odd cycle = Decision Engine Reflection
+                        if cycle % 2 == 0:
+                            if ins_i < len(insight_cards):
+                                interleaved.append(insight_cards[ins_i % len(insight_cards)])
+                                ins_i += 1
+                            elif ref_i < len(ref_posts):
+                                interleaved.append(ref_posts[ref_i])
+                                ref_i += 1
+                        else:
+                            if ref_i < len(ref_posts):
+                                interleaved.append(ref_posts[ref_i])
+                                ref_i += 1
+                            elif ins_i < len(insight_cards):
+                                interleaved.append(insight_cards[ins_i % len(insight_cards)])
+                                ins_i += 1
 
-        response = {"success": True, "data": result}
+                        cycle += 1
+                        if std_i >= len(std_posts) and ins_i >= len(insight_cards) and ref_i >= len(ref_posts):
+                            break
+
+                    result = interleaved
+            except Exception as interleave_err:
+                logger.warning(f"Feed interleaving error: {interleave_err}")
+
+        response: Dict[str, Any] = {"success": True, "data": result}
+        if total_matching is not None:
+            response["total"] = total_matching
         await set_cached(cache_key, response, ttl_seconds=60)
         return response
     except Exception as e:
@@ -3183,7 +3438,8 @@ async def create_discussion(
 
     _all_valid_types = {'discussion', 'reflection'} | _TOPIC_SLUGS
     raw_type = (body.type or 'discussion').strip().lower()
-    post_type = raw_type if raw_type in _all_valid_types else 'discussion'
+    mapped_storage_type = _STORAGE_POST_TYPE_MAP.get(raw_type, raw_type)
+    post_type = mapped_storage_type if mapped_storage_type in _all_valid_types else 'discussion'
 
     if post_type == 'general' or not ch:
         general_ch = _ensure_general_channel(db)
@@ -3225,6 +3481,8 @@ async def create_discussion(
 
     # Detect if post is an inquiry / question or tags @voo
     is_question = _is_question_discussion(post_type=post_type, title=body.title, content=body.content)
+    if post_type in ('discussion', 'general') and is_question:
+        post_type = 'questions'
     voo_user = ensure_voo_bot_user(db)
     is_voo_tagged = (voo_user.id in tagged_ids) or bool(re.search(r"@voo\b", f"{body.title} {body.content}", re.IGNORECASE))
     if is_voo_tagged and voo_user.id not in tagged_ids:
@@ -3255,7 +3513,7 @@ async def create_discussion(
     current_user.total_chops = (current_user.total_chops or 0) + 5
     db.commit()
     db.refresh(d)
-    await delete_cached("community:discussions:*")
+    await _invalidate_feed_caches()
     
     _log_activity(db, current_user.id, "posted", d.id, "discussion", d.title)
 
@@ -3817,9 +4075,10 @@ async def update_discussion(
     if body.type is not None:
         _all_valid_types = {'discussion', 'reflection'} | _TOPIC_SLUGS
         raw_type = body.type.strip().lower()
-        if raw_type in _all_valid_types:
-            d.post_type = raw_type
-            if raw_type == 'general':
+        mapped_storage_type = _STORAGE_POST_TYPE_MAP.get(raw_type, raw_type)
+        if mapped_storage_type in _all_valid_types:
+            d.post_type = mapped_storage_type
+            if mapped_storage_type == 'general':
                 general_ch = _ensure_general_channel(db)
                 if general_ch and d.channel_id != general_ch.id:
                     old_ch = db.query(CommunityChannel).filter_by(id=d.channel_id).first()
@@ -3864,7 +4123,7 @@ async def update_discussion(
 
     if should_trigger_voo and background_tasks:
         background_tasks.add_task(_async_fast_voo_angle_worker, d.id, delay_seconds=5)
-    await delete_cached("community:discussions:*")
+    await _invalidate_feed_caches()
     await delete_cached(f"community:public_post:{disc_id}")
 
     liked = {l.discussion_id for l in db.query(DiscussionLike).filter_by(user_id=current_user.id).all()} if current_user else set()
@@ -3954,7 +4213,7 @@ async def delete_discussion(
         global _MISSION_REFLECTIONS_CACHE
         _MISSION_REFLECTIONS_CACHE["data"] = []
         _MISSION_REFLECTIONS_CACHE["expires_at"] = 0
-        await delete_cached("community:discussions:*")
+        await _invalidate_feed_caches()
         return {"success": True, "message": "Reflection deleted successfully"}
 
     try:
@@ -3972,6 +4231,7 @@ async def delete_discussion(
         ch.post_count -= 1
     db.delete(d)
     db.commit()
+    await _invalidate_feed_caches()
     await delete_cached(f"community:discussions:user:{current_user.id}:ch:{d.channel_id}:lim:20:off:0")
     await delete_cached(f"community:discussions:user:{current_user.id}:ch:None:lim:20:off:0")
     return {"success": True}
