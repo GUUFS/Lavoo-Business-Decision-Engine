@@ -5,6 +5,7 @@ SEO tickets 2, the backend parts:
   - ticket 2: a double tap on Post makes one post, not two;
   - ticket 4: a Signal post's address follows its title until it is published.
 """
+from tests.handler_call import run_handler
 import asyncio
 import itertools
 
@@ -113,21 +114,21 @@ def make_draft(db, slug, title):
 
 def test_publishing_an_untitled_draft_takes_the_slug_from_the_title(db):
     author, post = make_draft(db, "untitled-draft-8", "7 Tools Every Solo Founder Should Have Right Now")
-    asyncio.run(update_signal(post.id, SignalUpdate(status="published"), author, db))
+    run_handler(update_signal(post.id, SignalUpdate(status="published"), author, db))
     db.refresh(post)
     assert post.slug == "7-tools-every-solo-founder-should-have-right-now"
 
 
 def test_a_new_title_replaces_a_numbered_slug_made_from_the_old_title(db):
     author, post = make_draft(db, "how-to-identify-business-problems-1", "How to identify business problems")
-    asyncio.run(update_signal(post.id, SignalUpdate(title="How to Make Hard Decisions"), author, db))
+    run_handler(update_signal(post.id, SignalUpdate(title="How to Make Hard Decisions"), author, db))
     db.refresh(post)
     assert post.slug == "how-to-make-hard-decisions"
 
 
 def test_a_slug_the_author_typed_is_kept(db):
     author, post = make_draft(db, "the-board-that-said-never", "The Board That Said Never: What Nvidia's U-Turn Teaches")
-    asyncio.run(update_signal(post.id, SignalUpdate(status="published"), author, db))
+    run_handler(update_signal(post.id, SignalUpdate(status="published"), author, db))
     db.refresh(post)
     assert post.slug == "the-board-that-said-never"
 

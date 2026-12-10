@@ -149,7 +149,7 @@ def _require_admin(current_user: User):
 # ─── User endpoints ───────────────────────────────────────────────────────────
 
 @router.get("/tools")
-async def list_tools(
+def list_tools(
     category: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     limit: int = Query(50, le=100),
@@ -185,7 +185,7 @@ async def list_tools(
 
 
 @router.get("/tools/{tool_id}")
-async def get_tool(
+def get_tool(
     tool_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -197,7 +197,7 @@ async def get_tool(
 
 
 @router.post("/tools/{tool_id}/purchase")
-async def request_purchase(
+def request_purchase(
     tool_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -230,7 +230,7 @@ async def request_purchase(
 
 
 @router.post("/requests")
-async def submit_custom_request(
+def submit_custom_request(
     body: CustomRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -251,7 +251,7 @@ async def submit_custom_request(
 # ─── Creator Listing endpoints ────────────────────────────────────────────────
 
 @router.post("/listings")
-async def create_listing(
+def create_listing(
     body: ListingCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -284,7 +284,7 @@ async def create_listing(
 
 
 @router.get("/listings")
-async def list_listings(
+def list_listings(
     category: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     limit: int = Query(50, le=100),
@@ -305,7 +305,7 @@ async def list_listings(
 
 
 @router.get("/listings/{listing_id}")
-async def get_listing(
+def get_listing(
     listing_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -319,7 +319,7 @@ async def get_listing(
 
 
 @router.put("/listings/{listing_id}")
-async def update_listing(
+def update_listing(
     listing_id: int,
     body: ListingUpdate,
     db: Session = Depends(get_db),
@@ -343,7 +343,7 @@ async def update_listing(
 
 
 @router.post("/listings/{listing_id}/visit")
-async def record_listing_visit(
+def record_listing_visit(
     listing_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -360,7 +360,7 @@ async def record_listing_visit(
 
 
 @router.delete("/listings/{listing_id}")
-async def delete_listing(
+def delete_listing(
     listing_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -378,7 +378,7 @@ async def delete_listing(
 # ─── Admin endpoints ──────────────────────────────────────────────────────────
 
 @router.get("/admin/tools")
-async def admin_list_tools(
+def admin_list_tools(
     include_inactive: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -392,7 +392,7 @@ async def admin_list_tools(
 
 
 @router.post("/admin/tools")
-async def admin_create_tool(
+def admin_create_tool(
     body: ToolCreate,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -420,7 +420,7 @@ async def admin_create_tool(
 
 
 @router.put("/admin/tools/{tool_id}")
-async def admin_update_tool(
+def admin_update_tool(
     tool_id: int,
     body: ToolUpdate,
     db: Session = Depends(get_db),
@@ -438,7 +438,7 @@ async def admin_update_tool(
 
 
 @router.delete("/admin/tools/{tool_id}")
-async def admin_delete_tool(
+def admin_delete_tool(
     tool_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -453,7 +453,7 @@ async def admin_delete_tool(
 
 
 @router.get("/admin/requests")
-async def admin_list_requests(
+def admin_list_requests(
     status: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -481,7 +481,7 @@ async def admin_list_requests(
 
 
 @router.patch("/admin/requests/{request_id}/status")
-async def admin_update_request_status(
+def admin_update_request_status(
     request_id: int,
     body: dict,
     db: Session = Depends(get_db),

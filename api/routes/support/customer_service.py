@@ -195,7 +195,7 @@ def serialize_dt(dt) -> Optional[str]:
 
 @router.post("/tickets")
 @router.post("/tickets/create")
-async def create_ticket(
+def create_ticket(
     ticket_data: TicketCreate,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
@@ -257,7 +257,7 @@ async def create_ticket(
 
 @router.get("/tickets")
 @router.get("/tickets/my-tickets")
-async def get_my_tickets(
+def get_my_tickets(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -305,7 +305,7 @@ async def get_my_tickets(
 
 
 @router.get("/tickets/{ticket_id}/messages")
-async def get_ticket_messages( ticket_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_ticket_messages( ticket_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
     Get all messages for a specific ticket
     """
@@ -481,7 +481,7 @@ async def reply_to_ticket(
 
 
 @router.post("/tickets/{ticket_id}/resolve")
-async def user_resolve_ticket(
+def user_resolve_ticket(
     ticket_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -522,7 +522,7 @@ async def user_resolve_ticket(
 
 
 @router.post("/tickets/{ticket_id}/reopen")
-async def user_reopen_ticket(
+def user_reopen_ticket(
     ticket_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -565,7 +565,7 @@ async def user_reopen_ticket(
 # ADMIN ENDPOINTS
 
 @router.get("/admin/tickets")
-async def get_all_tickets(
+def get_all_tickets(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     status: Optional[str] = None
@@ -738,7 +738,7 @@ async def admin_reply_to_ticket(
 
 
 @router.patch("/admin/tickets/{ticket_id}/status")
-async def update_ticket_status(
+def update_ticket_status(
     ticket_id: int,
     status: str,
     current_user: User = Depends(get_current_user),
@@ -790,7 +790,7 @@ async def update_ticket_status(
 
 
 @router.get("/admin/conversations")
-async def get_conversations(
+def get_conversations(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -875,7 +875,7 @@ async def get_conversations(
 
 
 @router.get("/admin/users/{target_user_id}/messages")
-async def get_user_messages(
+def get_user_messages(
     target_user_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -927,7 +927,7 @@ async def get_user_messages(
 
 
 @router.get("/tickets/unread-count")
-async def get_user_unread_count(
+def get_user_unread_count(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -958,7 +958,7 @@ async def get_user_unread_count(
 
 
 @router.get("/admin/unread-count")
-async def get_admin_unread_count(
+def get_admin_unread_count(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -1074,7 +1074,7 @@ class VoiceTranscriptRequest(BaseModel):
     duration_seconds: Optional[int] = None
 
 @router.post("/voice/token")
-async def get_voice_room_token(
+def get_voice_room_token(
     payload: VoiceTokenRequest,
     current_user: User = Depends(get_current_user)
 ):

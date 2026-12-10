@@ -29,7 +29,7 @@ router = APIRouter(tags=["reviews"])
 # --------------------------
 
 @router.get("/reviews/displayed")
-async def get_displayed_reviews(db: Session = Depends(get_db)):
+def get_displayed_reviews(db: Session = Depends(get_db)):
     """
     Public endpoint: Get reviews selected by admin for homepage display.
     No authentication required - this is for public visitors.
@@ -147,7 +147,7 @@ def format_review_response(review: Review, db: Session) -> dict:
 # API Endpoints
 
 @router.get("/")
-async def root():
+def root():
     """Root endpoint"""
     return {
         "message": "Reviews API is running",
@@ -157,7 +157,7 @@ async def root():
 
 
 @router.post("/reviews")
-async def create_review(
+def create_review(
     review: dict,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -189,7 +189,7 @@ async def create_review(
 
 
 @router.get("/reviews")
-async def get_reviews(
+def get_reviews(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -224,7 +224,7 @@ async def get_reviews(
 
 
 @router.get("/reviews/conversations")
-async def get_reviews_with_conversations(
+def get_reviews_with_conversations(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -261,7 +261,7 @@ async def get_reviews_with_conversations(
 
 
 @router.get("/reviews/unread-count")
-async def get_unread_count(
+def get_unread_count(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -310,7 +310,7 @@ async def get_unread_count(
 
 
 @router.get("/reviews/{review_id}")
-async def get_review(
+def get_review(
     review_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -338,7 +338,7 @@ async def get_review(
 
 
 @router.get("/reviews/{review_id}/conversations")
-async def get_conversations(
+def get_conversations(
     review_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -384,7 +384,7 @@ async def get_conversations(
 
 
 @router.post("/conversations")
-async def create_conversation(
+def create_conversation(
     conversation: dict,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -434,7 +434,7 @@ async def create_conversation(
 
 
 @router.put("/conversations/{review_id}/mark-read")
-async def mark_conversations_read(
+def mark_conversations_read(
     review_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -481,7 +481,7 @@ async def mark_conversations_read(
 
 # Health check endpoint
 @router.get("/health")
-async def health_check():
+def health_check():
     """Health check endpoint"""
     return {
         "status": "healthy",
@@ -504,7 +504,7 @@ def format_admin_review_response(review: Review, db: Session) -> dict:
     return base_response
 
 @router.get("/admin/reviews")
-async def admin_get_all_reviews(
+def admin_get_all_reviews(
     status: Optional[str] = None,
     page: int = 1,
     limit: int = 10,
@@ -535,7 +535,7 @@ async def admin_get_all_reviews(
     }
 
 @router.get("/admin/reviews/{review_id}/conversations")
-async def admin_get_conversations(
+def admin_get_conversations(
     review_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -561,7 +561,7 @@ async def admin_get_conversations(
         ]
 
 @router.post("/admin/reviews/{review_id}/reply")
-async def admin_reply_review(
+def admin_reply_review(
     review_id: int,
     message_data: dict,
     current_user: User = Depends(get_current_user),
@@ -597,7 +597,7 @@ async def admin_reply_review(
     return {"status": "success", "conversation_id": conv.id}
 
 @router.patch("/admin/reviews/{review_id}/status")
-async def admin_update_review_status(
+def admin_update_review_status(
     review_id: int,
     status_data: dict,
     current_user: User = Depends(get_current_user),
@@ -624,7 +624,7 @@ async def admin_update_review_status(
     return {"status": "success", "new_status": review.status}
 
 @router.get("/admin/reviews/users")
-async def admin_get_reviews_by_user(
+def admin_get_reviews_by_user(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -674,7 +674,7 @@ async def admin_get_reviews_by_user(
     return results
 
 @router.post("/admin/reviews/{review_id}/attended")
-async def admin_toggle_review_attended(
+def admin_toggle_review_attended(
     review_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -701,7 +701,7 @@ async def admin_toggle_review_attended(
 
 
 @router.get("/admin/reviews/user/{target_user_id}")
-async def admin_get_user_reviews(
+def admin_get_user_reviews(
     target_user_id: int,
     page: int = 1,
     limit: int = 10,
@@ -742,7 +742,7 @@ async def admin_get_user_reviews(
 # --------------------------
 
 @router.post("/admin/reviews/{review_id}/display")
-async def admin_add_review_to_display(
+def admin_add_review_to_display(
     review_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -787,7 +787,7 @@ async def admin_add_review_to_display(
 
 
 @router.delete("/admin/reviews/{review_id}/display")
-async def admin_remove_review_from_display(
+def admin_remove_review_from_display(
     review_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -816,7 +816,7 @@ async def admin_remove_review_from_display(
 
 
 @router.get("/admin/reviews/displayed")
-async def admin_get_displayed_reviews(
+def admin_get_displayed_reviews(
     page: int = 1,
     limit: int = 10,
     current_user: User = Depends(get_current_user),

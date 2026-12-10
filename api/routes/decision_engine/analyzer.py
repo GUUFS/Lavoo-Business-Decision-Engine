@@ -6,6 +6,7 @@ action plans, toolkits, and execution roadmaps.
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
@@ -216,6 +217,8 @@ def format_analysis_for_frontend(analysis: BusinessAnalysis) -> Dict[str, Any]:
         # Additional context
         "exclusions_note": analysis.exclusions_note,
         "motivational_quote": analysis.motivational_quote,
+        # "Based on: what you told us and your page (...)" (empty before Dec 2026)
+        "based_on": getattr(analysis, "based_on", None),
         # Recommendation mode (single tool vs automation stack)
         "recommendation_mode": analysis.recommendation_mode or "automation_stack",
         "single_tool_recommendation": single_tool_recommendation,
@@ -270,7 +273,7 @@ async def _enrich_stacks_background(
 # API ENDPOINTS
 # =========================================================================
 @router.post("/clarify")
-async def get_clarifying_questions(
+def get_clarifying_questions(
     request: ClarifyRequest,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -303,7 +306,7 @@ async def get_clarifying_questions(
 
 
 @router.get("/clarify/stats")
-async def get_clarity_stats(
+def get_clarity_stats(
     days: int = 30,
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -328,7 +331,7 @@ async def run_clarity_teacher_now(
 
 
 @router.get("/clarify/learning")
-async def get_clarity_learning(
+def get_clarity_learning(
     days: int = 7,
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -355,7 +358,7 @@ class VerdictRequest(BaseModel):
 
 
 @router.get("/clarify/exam")
-async def get_micromodel_exam(
+def get_micromodel_exam(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -366,7 +369,7 @@ async def get_micromodel_exam(
 
 
 @router.post("/clarify/exam")
-async def add_micromodel_exam_question(
+def add_micromodel_exam_question(
     body: ExamQuestionRequest,
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -383,7 +386,7 @@ async def add_micromodel_exam_question(
 
 
 @router.delete("/clarify/exam/{question_id}")
-async def remove_micromodel_exam_question(
+def remove_micromodel_exam_question(
     question_id: int,
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -396,7 +399,7 @@ async def remove_micromodel_exam_question(
 
 
 @router.post("/clarify/exam/starter")
-async def add_micromodel_starter_exam(
+def add_micromodel_starter_exam(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -407,7 +410,7 @@ async def add_micromodel_starter_exam(
 
 
 @router.post("/clarify/exam/run")
-async def run_micromodel_exam_now(
+def run_micromodel_exam_now(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -417,7 +420,7 @@ async def run_micromodel_exam_now(
 
 
 @router.get("/clarify/llm-answers-to-check")
-async def get_llm_answers_to_check(
+def get_llm_answers_to_check(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -428,7 +431,7 @@ async def get_llm_answers_to_check(
 
 
 @router.post("/clarify/llm-answers-to-check/{answer_id}")
-async def save_llm_answer_verdict(
+def save_llm_answer_verdict(
     answer_id: int,
     body: VerdictRequest,
     admin=Depends(admin_required),
@@ -443,7 +446,7 @@ async def save_llm_answer_verdict(
 
 
 @router.get("/clarify/history")
-async def get_clarity_history(
+def get_clarity_history(
     view: str = "all",
     limit: int = 25,
     offset: int = 0,
@@ -460,7 +463,7 @@ async def get_clarity_history(
 
 
 @router.get("/clarify/training-data")
-async def get_clarity_training_data(
+def get_clarity_training_data(
     dataset: str = "questions",
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
@@ -482,7 +485,7 @@ async def get_clarity_training_data(
 
 
 @router.get("/clarify/training-summary")
-async def get_clarity_training_summary(
+def get_clarity_training_summary(
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -493,7 +496,7 @@ async def get_clarity_training_summary(
 
 
 @router.get("/tools/discoveries")
-async def get_tool_discoveries(
+def get_tool_discoveries(
     status: str = "all",
     limit: int = 50,
     offset: int = 0,
@@ -521,7 +524,7 @@ async def run_tool_discovery_now(
 
 
 @router.get("/clarify/activity")
-async def get_clarity_teacher_activity(
+def get_clarity_teacher_activity(
     runs: int = 20,
     calls: int = 50,
     admin=Depends(admin_required),
@@ -536,19 +539,24 @@ async def get_clarity_teacher_activity(
 @router.get("/engine/health")
 async def get_engine_health(
     live: bool = False,
+    section: str = "engine",
     admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
-    """Admin: is every part of the Decision Engine working? Database,
-    tools catalog, embedding model, micromodel, teacher job, LLM, file
-    readers, cache and recent checkup failures (decision_engine/health.py).
+    """Admin health checks (decision_engine/health.py), one section a page:
+    engine (Engine Health: everything a check-up needs, and the check-up
+    log), buildroom (Build Room Health) or integrity (Data Integrity).
     live=true also makes one tiny real LLM call."""
-    from decision_engine.health import run_health_checks
-    return {"success": True, "data": await run_health_checks(db, live=live)}
+    from decision_engine.health import SECTIONS, run_health_checks
+    # 1. Only the three known sections.
+    if section not in SECTIONS:
+        raise HTTPException(status_code=400, detail=f"section must be one of {', '.join(SECTIONS)}")
+    # 2. That section's checks.
+    return {"success": True, "data": await run_health_checks(db, live=live, section=section)}
 
 
 @router.get("/checkups/allowance")
-async def get_checkup_allowance(
+def get_checkup_allowance(
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -625,31 +633,19 @@ async def analyze_business_goal(
                 logger.info(f"⚡ Returning existing analysis {recent.id} for user {user_id}")
                 return {"success": True, "message": "Analysis completed successfully", "data": format_analysis_for_frontend(recent)}
 
-        if not business_goal and not files:
-            raise HTTPException(status_code=400, detail="Business goal or a document/image upload is required")
+        # No check-up without the person's own words (see the streaming route).
+        if len((business_goal or "").split()) < MIN_GOAL_WORDS:
+            raise HTTPException(status_code=400, detail="Tell us about your business first: what you sell, who buys it, and what you want to know.")
 
         # Uses one of this week's checkups; HTTP 429 if none are left.
         checkup = reserve_checkup(db, db.get(User, user_id))
 
         business_goal = business_goal or ""
         if files:
-            image_bytes_list, document_bytes_list = [], []
-            for file in files:
-                file_bytes = await file.read()
-                filename = getattr(file, "filename", "").lower()
-                if filename.endswith(('.png', '.jpg', '.jpeg', '.gif')):
-                    image_bytes_list.append((file_bytes, filename))
-                elif filename.endswith(('.pdf', '.docx', '.doc', '.xlsx', '.csv', '.txt')):
-                    document_bytes_list.append((file_bytes, filename))
-            if image_bytes_list or document_bytes_list:
-                mm_handler = MultimodalHandler(use_vision_for_images=True)
-                mm_result = mm_handler.process_multimodal_query(
-                    user_query=business_goal, image_bytes_list=image_bytes_list,
-                    document_bytes_list=document_bytes_list, enhance_with_llm=False,
-                )
-                combined = mm_result.get("combined_context", "")
-                if combined:
-                    business_goal = f"{business_goal}\n\n[Additional Context from Uploaded Files]:\n{combined}".strip()
+            # Read the files at the same time, without holding up the server.
+            uploads = await _split_uploads(files)
+            if uploads:
+                business_goal = await _read_uploads(business_goal, uploads)
 
         if not business_goal:
             raise HTTPException(status_code=400, detail="Could not extract any content from the uploaded files to analyze.")
@@ -781,7 +777,7 @@ async def get_user_analyses(
 
 
 @router.get("/analyses/{analysis_id}")
-async def get_analysis_detail(
+def get_analysis_detail(
     analysis_id: int,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -824,6 +820,175 @@ async def get_analysis_detail(
             status_code=500,
             detail=f"Failed to fetch analysis: {str(e)}"
         )
+
+
+# ── Uploaded files (pictures and documents) ──────────────────────────────
+# Every file a user sends is read, however many there are:
+#   - all at the same time, in a thread pool of their own (FILE_READERS), so
+#     reading them never holds up the server or waits behind other work;
+#   - on the streaming route, after the reply has started (with keep-alives
+#     and "Read 3 of 8 files" as each one finishes);
+#   - a picture that fails or is too slow is tried again (3 tries, the last
+#     one with the slower, more careful vision model); one that still cannot
+#     be read is named in the check-up as unreadable, never silently dropped.
+# Measured: 8 dense screenshots read together in about 15 s.
+IMAGE_ENDINGS = ('.png', '.jpg', '.jpeg', '.gif', '.webp')
+# Fewest words of the person's own description before a check-up runs.
+MIN_GOAL_WORDS = 3
+DOCUMENT_ENDINGS = ('.pdf', '.docx', '.doc', '.xlsx', '.xls', '.csv', '.txt')
+# The tries for one picture: (vision model, longest wait in seconds).
+# A dense screenshot normally takes 10-15 s on the fast model.
+PICTURE_TRIES = (
+    ("grok-4-1-fast-non-reasoning", 60),
+    ("grok-4-1-fast-non-reasoning", 60),
+    ("grok-4-1-fast-reasoning", 150),
+)
+# A picture still not back after this many seconds gets a second copy of the
+# request (the 2nd fast try starts alongside the 1st); whichever answers
+# first is used. Most pictures take 10-15 s, so only the slow ones (30 s+)
+# cost an extra call.
+PICTURE_SECOND_COPY_SECONDS = 25
+# Longest wait for one document (read on the server, no model).
+DOCUMENT_READ_SECONDS = 60
+# Files read at the same time (more wait for a free reader).
+FILE_READERS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="file-reader")
+
+
+async def _split_uploads(files) -> List[tuple]:
+    """The uploaded files' bytes as (bytes, lower-case name, "image" or "document");
+    files of other kinds are left out."""
+    uploads = []
+    for file in files:
+        file_bytes = await file.read()
+        filename = (getattr(file, "filename", "") or "").lower()
+        if filename.endswith(IMAGE_ENDINGS):
+            uploads.append((file_bytes, filename, "image"))
+        elif filename.endswith(DOCUMENT_ENDINGS):
+            uploads.append((file_bytes, filename, "document"))
+    return uploads
+
+
+def _uploads_key(uploads: List[tuple]) -> tuple:
+    """The same files give the same key (names and sizes), so a repeat
+    request with the same text and files is known as the same check-up."""
+    return tuple(sorted((name, len(data)) for data, name, _kind in uploads))
+
+
+async def _read_uploads(business_goal: str, uploads: List[tuple], on_progress=None) -> str:
+    """
+    Read every uploaded file and return the goal with what they say added.
+
+    All files are read at the same time in FILE_READERS. A picture gets up to
+    3 tries (PICTURE_TRIES); a file that still cannot be read is listed as
+    unreadable. on_progress(done, total), if given, is awaited each time a
+    file is finished, so the page can show "Read 3 of 8 files".
+    """
+    from decision_engine.multimodal.handler import MultimodalHandler
+    handler = MultimodalHandler(use_vision_for_images=True)
+    loop = asyncio.get_running_loop()
+    done = 0
+
+    async def _in_reader(seconds, work, *args):
+        """Run one blocking read in the file readers, with a time limit."""
+        return await asyncio.wait_for(loop.run_in_executor(FILE_READERS, work, *args), seconds)
+
+    async def _try_picture(data, name, attempt, model, seconds):
+        """One try at one picture: its result, or an error saying why it failed."""
+        try:
+            result = await _in_reader(seconds, handler.read_picture, data, name, business_goal, model)
+        except Exception as exc:  # too slow, or the call itself failed
+            raise RuntimeError(f"try {attempt} of {len(PICTURE_TRIES)} failed ({exc!r})") from exc
+        if result.get("success") and result.get("text"):
+            return result
+        raise RuntimeError(f"try {attempt} of {len(PICTURE_TRIES)} failed ({result.get('error') or 'no text'})")
+
+    async def _read_picture(data, name):
+        """
+        One picture, tried up to 3 times; the result or an 'unreadable' note.
+
+        The next try starts as soon as a try fails. The 2nd try also starts
+        if the 1st is still running after PICTURE_SECOND_COPY_SECONDS: both
+        then run and the first good answer wins. The last try (the careful
+        model) starts only once every earlier try has failed.
+        """
+        running = set()
+        for index, (model, seconds) in enumerate(PICTURE_TRIES):
+            # 1. Start this try (earlier ones may still be running).
+            running.add(asyncio.create_task(_try_picture(data, name, index + 1, model, seconds)))
+            # 2. Only a try with another fast try after it may be joined by a
+            #    second copy; otherwise wait for everything still running.
+            second_copy_allowed = index < len(PICTURE_TRIES) - 2
+            wait_limit = PICTURE_SECOND_COPY_SECONDS if second_copy_allowed else None
+            while running:
+                finished, running = await asyncio.wait(running, timeout=wait_limit,
+                                                       return_when=asyncio.FIRST_COMPLETED)
+                # 3. A good answer: use it, and stop the copies still running.
+                for task in finished:
+                    if task.exception() is None:
+                        for other in running:
+                            other.cancel()
+                        return task.result()
+                    logger.warning(f"Picture {name}: {task.exception()}")
+                # 4. Still nothing after the wait: start the next try alongside.
+                if not finished:
+                    break
+                # 5. This try failed: move on to the next try.
+                if second_copy_allowed:
+                    break
+        return {"success": False, "unreadable": True, "text": "", "metadata": {"filename": name}}
+
+    async def _read_document(data, name):
+        """One document (read on the server); the result or an 'unreadable' note."""
+        try:
+            result = await _in_reader(DOCUMENT_READ_SECONDS, handler.read_document, data, name)
+            if result.get("success") and result.get("text"):
+                result.setdefault("metadata", {})["filename"] = name
+                return result
+            problem = result.get("error") or "no text"
+        except Exception as exc:
+            problem = repr(exc)
+        logger.warning(f"Document {name} could not be read ({problem})")
+        return {"success": False, "unreadable": True, "text": "", "metadata": {"filename": name}}
+
+    async def _read_one(data, name, kind):
+        """Read one file, then count it as done (and tell the page)."""
+        nonlocal done
+        result = await (_read_picture(data, name) if kind == "image" else _read_document(data, name))
+        done += 1
+        if on_progress:
+            await on_progress(done, len(uploads))
+        return kind, result
+
+    # 1. Every file at the same time; gather keeps the order they were sent in.
+    results = await asyncio.gather(*(_read_one(data, name, kind) for data, name, kind in uploads))
+
+    # 2. Put what was found together (unreadable files named, not dropped).
+    found = {"images": [], "documents": []}
+    for kind, result in results:
+        found["images" if kind == "image" else "documents"].append(result)
+    if not any(r.get("success") for _kind, r in results):
+        return business_goal
+    combined = handler._combine_context(business_goal, found)
+    return f"{business_goal}\n\n[Additional Context from Uploaded Files]:\n{combined}".strip()
+
+
+def plan_preview(preview: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The small "preview" event for the Decision Engine page, made from the
+    analyzer's early preview: the main problem's title and each plan's title
+    and first step (the full result, with tools and roadmap, follows).
+    """
+    # 1. The main problem's title.
+    problem = (preview.get("primary_bottleneck") or {}).get("title") or ""
+    # 2. Each plan's title and its first "What to do" step.
+    plans = []
+    for plan in preview.get("action_plans") or []:
+        steps = plan.get("what_to_do") or []
+        first = steps[0] if steps else ""
+        if isinstance(first, dict):  # a step can be {"step": "..."} as well as text
+            first = first.get("step") or first.get("text") or ""
+        plans.append({"title": plan.get("title") or "", "first_step": str(first)})
+    return {"problem": problem, "plans": plans}
 
 
 # Sent first on every stream: an empty 2 KB comment. Some mobile-network
@@ -870,6 +1035,7 @@ async def analyze_business_goal_stream(
     content_type = request.headers.get("content-type", "")
     business_goal = ""
     files = []
+    business_link = None
     clarifications = None
     clarity_corpus_id = None
 
@@ -877,11 +1043,13 @@ async def analyze_business_goal_stream(
         if "application/json" in content_type:
             body = await request.json()
             business_goal = body.get("business_goal", "")
+            business_link = body.get("business_link")
             clarifications = body.get("clarifications")
             clarity_corpus_id = body.get("clarity_corpus_id")
         elif "multipart/form-data" in content_type:
             form_data = await request.form()
             business_goal = form_data.get("business_goal", "")
+            business_link = form_data.get("business_link")
             files = form_data.getlist("files")
             raw_clar = form_data.get("clarifications")
             if raw_clar:
@@ -902,35 +1070,31 @@ async def analyze_business_goal_stream(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to parse request: {e}")
 
-    if not business_goal and not files:
-        raise HTTPException(status_code=400, detail="Business goal or file upload required")
+    # No check-up runs until the person has described their business in
+    # their own words: files or a link alone are not enough (owner's
+    # decision, 7 December 2026). The page checks this too.
+    if len((business_goal or "").split()) < MIN_GOAL_WORDS:
+        raise HTTPException(status_code=400, detail="Tell us about your business first: what you sell, who buys it, and what you want to know.")
+    # The business's own page, if given (a bad address is refused here).
+    from decision_engine.business_link import based_on_line, clean_link, link_notes, read_link
+    try:
+        business_link = clean_link(business_link if isinstance(business_link, str) else None)
+    except ValueError as bad_link:
+        raise HTTPException(status_code=400, detail=str(bad_link))
 
-    business_goal = _merge_clarifications_into_goal(business_goal, clarifications)
+    business_goal = _merge_clarifications_into_goal(business_goal, clarifications) or ""
 
-    if files:
-        image_bytes_list, document_bytes_list = [], []
-        for file in files:
-            file_bytes = await file.read()
-            filename = getattr(file, "filename", "").lower()
-            if filename.endswith(('.png', '.jpg', '.jpeg', '.gif')):
-                image_bytes_list.append((file_bytes, filename))
-            elif filename.endswith(('.pdf', '.docx', '.doc', '.xlsx', '.csv', '.txt')):
-                document_bytes_list.append((file_bytes, filename))
-        if image_bytes_list or document_bytes_list:
-            mm_handler = MultimodalHandler(use_vision_for_images=True)
-            mm_result = mm_handler.process_multimodal_query(
-                user_query=business_goal, image_bytes_list=image_bytes_list,
-                document_bytes_list=document_bytes_list, enhance_with_llm=False,
-            )
-            combined = mm_result.get("combined_context", "")
-            if combined:
-                business_goal = f"{business_goal}\n\n[Additional Context from Uploaded Files]:\n{combined}".strip()
+    # Only the files' bytes here (quick). They are read (the slow part) inside
+    # the check-up below, after the reply has started and with keep-alives.
+    uploads = await _split_uploads(files) if files else []
 
-    if not business_goal:
-        raise HTTPException(status_code=400, detail="Could not extract content from uploaded files")
+    if not business_goal and not uploads:
+        raise HTTPException(status_code=400, detail="Could not read the uploaded files. Use PNG, JPG, GIF, PDF, Word, Excel, CSV or TXT.")
 
     from sqlalchemy import desc as _desc
-    if business_goal.strip():
+    # The saved result for the same text (with files the saved text includes
+    # what the files said, so this only applies without files).
+    if business_goal.strip() and not uploads and not business_link:
         recent = (
             db.query(BusinessAnalysis)
             .filter(BusinessAnalysis.user_id == user_id, BusinessAnalysis.business_goal == business_goal)
@@ -950,7 +1114,9 @@ async def analyze_business_goal_stream(
 
     # The same check-up is already running (the page lost its connection
     # and asked again): wait for that one and send its result here.
-    run_key = (user_id, business_goal)
+    # Keyed on what the user sent (text + file names and sizes), not on what
+    # the files are read as, which can differ from one reading to the next.
+    run_key = (user_id, business_goal, _uploads_key(uploads), business_link)
     running = _running_analyses.get(run_key)
     if running and not running["task"].done():
         running["listeners"] += 1
@@ -998,17 +1164,48 @@ async def analyze_business_goal_stream(
     async def _progress_callback(pct: int, msg: str):
         await queue.put({"type": "progress", "pct": pct, "msg": msg})
 
+    async def _preview_callback(preview: Dict[str, Any]):
+        """The problem and the plans' first steps, as soon as the plans are
+        written: the page shows them while the tools and roadmap finish."""
+        await queue.put({"type": "preview", **plan_preview(preview)})
+
     async def _run_analysis():
         try:
+            # 1. Read the business's page and the uploaded files, all at the
+            #    same time (the page in its own task, the pictures together).
+            link_task = asyncio.create_task(read_link(business_link)) if business_link else None
+            if link_task and not uploads:
+                await _progress_callback(5, "Reading your page")
+            goal = business_goal
+            if uploads:
+                await _progress_callback(5, f"Reading your {len(uploads)} file{'s' if len(uploads) != 1 else ''}")
+
+                async def _file_read(done, total):
+                    """One more file read: show it (5% to 15% while reading)."""
+                    await _progress_callback(5 + (10 * done) // total, f"Read {done} of {total} file{'s' if total != 1 else ''}")
+
+                goal = await _read_uploads(business_goal, uploads, on_progress=_file_read)
+                if not goal.strip():
+                    raise ValueError("Could not read anything from the uploaded files. Please add a short description.")
+
+            found_link = await link_task if link_task else None
+
+            # 2. The check-up itself. The page's text goes in the extra notes
+            #    (not saved as their goal), with what it was based on.
             from decision_engine.founder_context import build_founder_context
             founder_context = build_founder_context(db, user_id, _has_answers(clarifications))
+            notes = link_notes(found_link)
+            if notes:
+                founder_context = f"{founder_context}\n\n{notes}".strip()
 
             analyzer = create_analyzer(db)
             result = await analyzer.analyze(
-                user_query=business_goal,
+                user_query=goal,
                 user_id=user_id,
                 progress_callback=_progress_callback,
+                preview_callback=_preview_callback,
                 founder_context=founder_context,
+                based_on=based_on_line(found_link, len(uploads)),
             )
             _raw_stacks = result["data"].get("recommended_tool_stacks", [])
             _bottleneck_title = result["data"].get("primary_bottleneck", {}).get("title", "")
@@ -1017,7 +1214,7 @@ async def analyze_business_goal_stream(
                     _enrich_stacks_background,
                     analysis_id=result["data"]["analysis_id"],
                     raw_stacks=_raw_stacks,
-                    user_query=business_goal,
+                    user_query=goal,
                     bottleneck_title=_bottleneck_title,
                 )
             # Tools the analysis suggested that the catalog doesn't have
@@ -1091,7 +1288,7 @@ async def analyze_business_goal_stream(
 
 
 @router.delete("/analyses/{analysis_id}")
-async def delete_analysis(
+def delete_analysis(
     analysis_id: int,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)

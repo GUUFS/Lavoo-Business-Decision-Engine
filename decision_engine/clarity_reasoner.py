@@ -49,6 +49,8 @@ _INDUSTRY_WORDS = {
     # Service professionals: "I'm a coach" says what they sell (their service).
     "coach", "consultant", "therapist", "counsellor", "counselor", "trainer",
     "personal trainer", "tutor", "lawyer", "doctor", "nurse", "photographer",
+    # Games (9 December 2026: "I want to develop a game" wasn't recognised).
+    "game", "games", "gaming", "mobile game", "video game",
     "makeup artist", "stylist", "caterer", "realtor", "estate agent",
     "architect", "virtual assistant", "planner", "event planner",
 }
@@ -89,8 +91,16 @@ _BROAD_SCOPE_RE = re.compile(
 # The idea named in "start a laundry pickup service for students": the words
 # after "start a/an", up to "for", "in", "at" or the end of the sentence.
 _IDEA_RE = re.compile(
-    r"\b(?:start(?:ing)?|launch(?:ing)?|open(?:ing)?|set(?:ting)? up)\s+(?:a|an|my|our)\s+(?:new\s+)?"
+    r"\b(?:start(?:ing)?|launch(?:ing)?|open(?:ing)?|set(?:ting)? up|develop(?:ing)?|build(?:ing)?|creat(?:e|ing)|mak(?:e|ing))\s+(?:a|an|my|our)\s+(?:new\s+)?"
     r"([a-z][a-z\s&'-]{2,50}?)(?=\s+(?:for|in|at|to|with|that|which|so)\b|[,.;!?]|$)",
+    re.I,
+)
+
+# "I don't know the niche", "which niche should I pick": the idea is there but
+# who it's for isn't decided yet.
+_NICHE_UNKNOWN_RE = re.compile(
+    r"\b(?:which|what) niche\b|\b(?:don'?t|do not|not sure|unsure|no idea)\s+(?:i\s+)?(?:know\s+)?(?:about\s+)?"
+    r"(?:the|which|what|my|a)\s+(?:niche|genre|audience|market)\b",
     re.I,
 )
 
@@ -209,7 +219,12 @@ _PROBLEM_TYPES = [
         r"saturdays?|sundays?|weekdays?|weekends?|mornings?|afternoons?|evenings?|nights?|low season|off[- ]season)\b"
         r"|\bbusy (?:on|at|in|during)\b[^.!?]{0,40}\bbut\b",
         re.I)),
-    ("start", re.compile(r"\b(?:start(?:ing)? a (?:new )?(?:business|company|startup)|want to start|business idea|launch(?:ing)? (?:a|my) (?:first|new)|which business (?:to|should))\b", re.I)),
+    # Starting something new, including building a product ("I want to
+    # develop a game", "planning to build an app") and not knowing the niche yet.
+    ("start", re.compile(r"\b(?:start(?:ing)? a (?:new )?(?:business|company|startup)|want to start|business idea|launch(?:ing)? (?:a|my) (?:first|new)|which business (?:to|should)"
+                         r"|(?:want|plan(?:ning)?|hope|going|trying) to (?:develop|build|create|make|launch|open|design) (?:a|an|my|our) (?:new |first |own )?"
+                         r"(?:game|mobile game|video game|app|software|platform|product|brand|startup|business|company|website|saas|marketplace|store|shop|course|ebook)\b"
+                         r"|(?:which|what) niche|(?:don'?t|do not|not sure|unsure)\s+(?:i\s+)?(?:know\s+)?(?:the|which|what|my)\s+niche)\b", re.I)),
     ("decline", re.compile(r"\b(?:dropp?(?:ed|ing)|declin\w*|fell|falling|down by|went down|reduced|reducing|slow(?:ed|ing)? down|dead|dried up|losing (?:customers|sales|money)|going down|sales are down|revenue is down|stopped buying)\b", re.I)),
     ("conversion", re.compile(r"\b(?:convert\w*|conversion|nobody buys|no one buys|not buying|visit\w* but|traffic but|views but|abandon\w*|checkout)\b", re.I)),
     ("retention", re.compile(r"\b(?:churn\w*|come back|coming back|repeat|retention|retain|one-time|once and never|cancel\w*)\b", re.I)),
@@ -306,6 +321,7 @@ def extract_facts(text: str) -> dict:
     topics += [w for w in industry if w not in _FORMAT_WORDS and w not in _VAGUE_KINDS]
     # 7d. Choosing between business ideas ("I have 3 ideas", "which business idea").
     idea_choice = bool(_IDEAS_RE.search(text))
+    niche_unknown = bool(_NICHE_UNKNOWN_RE.search(text))
     # 7e. A new business idea they name ("a laundry pickup service").
     idea_match = _IDEA_RE.search(text)
     idea = idea_match.group(1).strip() if idea_match else None
@@ -321,6 +337,7 @@ def extract_facts(text: str) -> dict:
         "where_to_start": where_to_start,
         "idea": idea,
         "idea_choice": idea_choice,
+        "niche_unknown": niche_unknown,
         "content_topics": topics,
         "vague_kinds": vague_kinds,
         "vague_only": vague_only,
@@ -468,6 +485,33 @@ def reason(text: str, history: Optional[dict] = None) -> dict:
         if not gaps:
             trace.append("The ideas, the money and what was tested are all given, so no questions are needed.")
         return _finish(facts, gaps, trace, fuzz)
+
+    # 4c. Building something new whose kind is named in THIS prompt (a game,
+    #     an app) but not who it's for ("I don't know the niche"): ask who it
+    #     is for and what they know well, then money and time. Earlier
+    #     checkups' business never answers this (9 December 2026: a game idea
+    #     was given the user's old soap business and a revenue question).
+    if problem == "start" and facts.get("niche_unknown") and (prompt_named or facts["vague_kinds"]):
+        trace.append("A new idea with the niche not chosen yet: ask who it's for and what they know well, then money and time.")
+        gaps.append({"type": "missing_niche", "why": "new idea, niche not chosen"})
+        if not facts["money"]:
+            gaps.append({"type": "missing_idea_fit", "why": "no money or time given for a new idea"})
+        return _finish(facts, gaps, trace, fuzz)
+
+    # 4d. "Build an app" alone doesn't say what it does; "an app for nurses
+    #     to track shifts" does. A bare kind gets "What does your app do?"
+    #     plus money and time, not "what kind of business".
+    idea = facts.get("idea")
+    idea_named = bool(idea) and (idea.lower() not in _VAGUE_KINDS or bool(re.search(
+        rf"\b{re.escape(idea)}\s+(?:for|to|that|which|where|with)\b", text, re.I)))
+    if problem == "start" and not prompt_named and not idea_named and facts["vague_kinds"]:
+        trace.append(f"Building a new {facts['vague_kinds'][0]} without saying what it does: ask that, then money and time.")
+        gaps.append({"type": "missing_business_type", "why": "new product, not said what it does"})
+        if not facts["money"]:
+            gaps.append({"type": "missing_idea_fit", "why": "no money or time given for a new idea"})
+        return _finish(facts, gaps, trace, fuzz)
+    if problem == "start" and idea_named and not prompt_named:
+        prompt_named = business_named = True
 
     # 5. Starting a new business with no idea named in the prompt (earlier
     #    checkups don't count: they're about the old business). Ask what
@@ -656,6 +700,14 @@ def write_question(gap_type: str, facts: dict, problem: str) -> str:
     if gap_type == "missing_idea_context":
         return ("What kind of business are you thinking of starting: what would you sell, and to whom? "
                 "If you haven't picked one yet, what skills or experience do you have?")
+    # A new idea whose niche isn't chosen: who it's for, and what they know.
+    if gap_type == "missing_niche":
+        if what in ("game", "games", "gaming", "mobile game", "video game"):
+            return ("Who do you picture playing your game (age, country, phone or PC), and which kinds of games "
+                    "do you play or know well?")
+        thing = f"your {what}" if what else "it"
+        return (f"Who do you picture using {thing}, and what do you already know well or enjoy "
+                "(a hobby, an industry, a community) that could narrow it down?")
     # Money, time and skills: what decides between ideas, or how to start one.
     if gap_type == "missing_idea_fit":
         options = facts["decision"]["options"]
@@ -711,6 +763,8 @@ def classify_question(question: str) -> str:
     written by the LLM can be reused for the same gap."""
     q = question.lower()
     # Check the most specific kinds first. Anything else is a "numbers" question.
+    if re.search(r"\bwho do you picture\b", q):
+        return "missing_niche"
     if re.search(r"\b(which (?:one or two |one |two )?topics?|known for|your niche|main focus|focus on one|who is the person|hurting the business most|which (?:one|area|problem) (?:is )?(?:hurt|matter|cost)s? (?:you )?most)\b", q):
         return "missing_focus"
     if re.search(r"\b(pre-?orders?|waitlist|will pay for it|proof (?:that )?people|people will pay)\b", q):

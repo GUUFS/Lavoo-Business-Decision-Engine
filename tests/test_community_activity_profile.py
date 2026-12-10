@@ -55,7 +55,13 @@ from database.pg_models import (
 
 
 def _run_async(coro):
-    """Execute pure-Python coroutine endpoints without opening OS self-pipe sockets."""
+    """Execute pure-Python coroutine endpoints without opening OS self-pipe sockets.
+    A handler that is a plain `def` (FastAPI runs those in its threadpool)
+    already returned its answer, so that is handed back as is."""
+    # 1. Plain-def handlers: the value is the answer.
+    if not hasattr(coro, "send"):
+        return coro
+    # 2. Async handlers: step them once.
     try:
         step = coro.send(None)
     except StopIteration as exc:

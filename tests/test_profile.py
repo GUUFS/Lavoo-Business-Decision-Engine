@@ -81,7 +81,10 @@ def _create_user(db, email: str, name: str, username: str | None = None) -> User
 
 
 def _run_coro_sync(coro):
-    """Step an async route handler that performs synchronous SQLAlchemy queries without opening an event loop socket."""
+    """Step an async route handler that performs synchronous SQLAlchemy queries without opening an event loop socket.
+    A handler that is a plain `def` (most database-only ones, December 2026) has already answered."""
+    if not hasattr(coro, "send"):
+        return coro
     try:
         coro.send(None)
     except StopIteration as stop:

@@ -180,8 +180,11 @@ class DocumentParser:
                 return self._extract_from_pdf_bytes(doc_bytes, filename)
             elif suffix == ".docx":
                 return self._extract_from_docx_bytes(doc_bytes, filename)
-            elif suffix == ".txt":
+            elif suffix in (".txt", ".csv"):
+                # A CSV file is plain text: the rows are read as they are.
                 return self._extract_from_txt_bytes(doc_bytes, filename)
+            elif suffix in (".xlsx", ".xls"):
+                return self._extract_from_excel_bytes(doc_bytes, filename)
             else:
                 return {"success": False, "text": "", "error": f"Unsupported format: {suffix}"}
         
@@ -335,6 +338,19 @@ class DocumentParser:
             {"encoding": "utf-8/latin-1", "parser": "native", "filename": filename}
         )
     
+    def _extract_from_excel_bytes(self, excel_bytes: bytes, filename: str) -> Dict[str, Union[str, bool]]:
+        """Extract text from an Excel workbook: every sheet, as CSV rows."""
+        import pandas as pd
+        # 1. Every sheet in the workbook (pandas uses openpyxl for .xlsx).
+        sheets = pd.read_excel(BytesIO(excel_bytes), sheet_name=None, header=None)
+        # 2. Each sheet as plain rows under its name, empty cells left blank.
+        parts = [f"Sheet: {name}\n{frame.dropna(how='all').to_csv(index=False, header=False)}"
+                 for name, frame in sheets.items()]
+        return self._finalize_extraction(
+            "\n\n".join(parts).strip(),
+            {"sheet_count": len(sheets), "parser": "pandas", "filename": filename}
+        )
+
     def _finalize_extraction(self, text: str, metadata: dict) -> Dict[str, Union[str, bool]]:
         """
         Finalize extraction: validate length and truncate if needed.

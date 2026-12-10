@@ -1,6 +1,7 @@
 """
 Community Feature — Channels, Discussions, Events, Leaderboard, Saved Items
 """
+import asyncio
 import logging
 import re
 from typing import Optional, List, Dict, Tuple, Any
@@ -37,6 +38,8 @@ from decision_engine.build_room_weekly_insight import (
 from api.routes.user.missions import _flatten_roadmap_tasks
 from api.cache import get_cached, set_cached, delete_cached
 from api.services.notification_service import NotificationService
+# The Build Room index rule (each public post's "indexable" flag and the sitemap list).
+from api.services.buildroom_seo import indexable_posts, is_indexable
 from decision_engine.voo_llm import (
     call_voo_llm as _call_voo_llm,
     clean_dashes as _clean_dashes,
@@ -2294,7 +2297,7 @@ class SaveItemRequest(BaseModel):
 # ─── Stats ──────────────────────────────────────────────────────────────────
 
 @router.get("/stats")
-async def get_community_stats(
+def get_community_stats(
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
 ):
@@ -2380,7 +2383,7 @@ async def refresh_weekly_buildroom_insight(
 # ─── Channels ───────────────────────────────────────────────────────────────
 
 @router.get("/channels/my")
-async def get_my_channels(
+def get_my_channels(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -2395,7 +2398,7 @@ async def get_my_channels(
 
 
 @router.get("/channels/{channel_name}")
-async def get_channel_by_name(
+def get_channel_by_name(
     channel_name: str,
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
@@ -2408,7 +2411,7 @@ async def get_channel_by_name(
 
 
 @router.get("/channels")
-async def get_channels(
+def get_channels(
     category: Optional[str] = Query(None),
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
@@ -2429,7 +2432,7 @@ async def get_channels(
 
 
 @router.post("/channels/{channel_id}/join")
-async def join_channel(
+def join_channel(
     channel_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -2450,7 +2453,7 @@ async def join_channel(
 
 
 @router.post("/channels/{channel_id}/leave")
-async def leave_channel(
+def leave_channel(
     channel_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -3271,7 +3274,7 @@ async def cron_process_pending_reflections(db: Session = Depends(get_db)):
 
 
 @router.get("/discussions/{discussion_id}")
-async def get_discussion(
+def get_discussion(
     discussion_id: int,
     background_tasks: BackgroundTasks,
     current_user: Optional[User] = Depends(get_current_user_optional),
@@ -3360,7 +3363,7 @@ async def get_discussion(
 
 
 @router.get("/discussions/{discussion_id}/takeaways")
-async def get_discussion_takeaways(
+def get_discussion_takeaways(
     discussion_id: int,
     background_tasks: BackgroundTasks,
     force: bool = False,
@@ -4245,7 +4248,7 @@ async def delete_reflection_endpoint(
 
 
 @router.post("/discussions/{discussion_id}/pin")
-async def pin_discussion(
+def pin_discussion(
     discussion_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -4327,7 +4330,7 @@ async def like_discussion(
 
 
 @router.post("/discussions/{discussion_id}/gift_chops")
-async def gift_chops_to_discussion(
+def gift_chops_to_discussion(
     discussion_id: int,
     body: GiftChopsRequest,
     current_user: User = Depends(get_current_user),
@@ -4614,7 +4617,7 @@ async def resolve_discussion(
 
 
 @router.post("/discussions/{discussion_id}/replies/{reply_id}/like")
-async def like_reply(
+def like_reply(
     discussion_id: int,
     reply_id: int,
     body: LikeReplyRequest,
@@ -4633,7 +4636,7 @@ async def like_reply(
 
 
 @router.post("/discussions/{discussion_id}/replies/{reply_id}/gift_chops")
-async def gift_chops_to_reply(
+def gift_chops_to_reply(
     discussion_id: int,
     reply_id: int,
     body: GiftChopsRequest,
@@ -4672,7 +4675,7 @@ async def gift_chops_to_reply(
 
 
 @router.delete("/discussions/{discussion_id}/replies/{reply_id}")
-async def delete_reply(
+def delete_reply(
     discussion_id: int,
     reply_id: int,
     current_user: User = Depends(get_current_user),
@@ -4694,7 +4697,7 @@ async def delete_reply(
 # ─── Events ──────────────────────────────────────────────────────────────────
 
 @router.get("/events/my")
-async def get_my_events(
+def get_my_events(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -4705,7 +4708,7 @@ async def get_my_events(
 
 
 @router.get("/events")
-async def get_events(
+def get_events(
     type: Optional[str] = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -4728,7 +4731,7 @@ async def get_events(
 
 
 @router.post("/events/{event_id}/register")
-async def register_event(
+def register_event(
     event_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -4752,7 +4755,7 @@ async def register_event(
 
 
 @router.post("/events/{event_id}/unregister")
-async def unregister_event(
+def unregister_event(
     event_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -4945,7 +4948,7 @@ def _compute_user_active_streak(db: Session, user: User) -> int:
 
 
 @router.get("/activity")
-async def get_my_activity(
+def get_my_activity(
     limit: int = Query(12, le=100),
     type_filter: Optional[str] = Query(None, alias="type"),
     current_user: User = Depends(get_current_user),
@@ -5141,7 +5144,7 @@ async def get_my_activity(
 
 
 @router.get("/profile")
-async def get_my_community_profile(
+def get_my_community_profile(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -5248,7 +5251,7 @@ async def get_my_community_profile(
 
 
 @router.get("/leaderboard")
-async def get_leaderboard(
+def get_leaderboard(
     limit: int = Query(10, le=500),
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
@@ -5271,7 +5274,7 @@ async def get_leaderboard(
 # ─── Saved Items ─────────────────────────────────────────────────────────────
 
 @router.get("/saved")
-async def get_saved_items(
+def get_saved_items(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -5388,7 +5391,7 @@ async def unsave_item(
 
 
 @router.get("/users/{user_identifier}/profile")
-async def get_user_profile(
+def get_user_profile(
     user_identifier: str,
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
@@ -5494,7 +5497,7 @@ async def get_user_profile(
 
 
 @router.get("/users/search")
-async def search_community_users(
+def search_community_users(
     q: str = Query("", min_length=1),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)

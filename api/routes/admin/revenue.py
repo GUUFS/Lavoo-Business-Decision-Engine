@@ -276,7 +276,7 @@ async def get_revenue_stats(
 
 
 @router.get("/transactions")
-async def get_transactions(
+def get_transactions(
     limit: int = 50,
     offset: int = 0,
     currency: Optional[str] = None,
@@ -342,7 +342,7 @@ async def get_transactions(
 
 
 @router.get("/commissions")
-async def get_commissions(
+def get_commissions(
     limit: int = 50,
     offset: int = 0,
     currency: Optional[str] = None,
@@ -477,7 +477,7 @@ async def get_commissions(
 
 
 @router.post("/commissions/approve/{user_id}")
-async def approve_user_commissions(
+def approve_user_commissions(
     user_id: int,
     request: ApproveCommissionsRequest,
     background_tasks: BackgroundTasks,
@@ -757,7 +757,7 @@ async def approve_user_commissions(
         
 
 @router.get("/commissions/user/{user_id}")
-async def get_user_commission_details(
+def get_user_commission_details(
     user_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -855,7 +855,7 @@ async def get_user_commission_details(
 
 
 @router.get("/platform-balance")
-async def get_platform_balance(
+def get_platform_balance(
     provider: str = "flutterwave",
     currency: str = "NGN",
     current_user: User = Depends(get_current_user),
@@ -916,7 +916,7 @@ async def get_platform_balance(
 
 
 @router.get("/payout-health")
-async def get_payout_system_health(
+def get_payout_system_health(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -936,7 +936,7 @@ async def get_payout_system_health(
 
 
 @router.get("/payouts")
-async def get_all_payouts(
+def get_all_payouts(
     limit: int = 50,
     offset: int = 0,
     currency: Optional[str] = None,
@@ -1003,7 +1003,7 @@ async def get_all_payouts(
 
 
 @router.get("/detail/{kind}/{record_id}")
-async def get_revenue_detail(
+def get_revenue_detail(
     kind: str,
     record_id: int,
     current_user: User = Depends(get_current_user),
@@ -1132,7 +1132,7 @@ async def get_revenue_detail(
 
 
 @router.post("/payouts/retry/{payout_id}")
-async def retry_failed_payout(
+def retry_failed_payout(
     payout_id: int,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
@@ -1184,7 +1184,7 @@ async def retry_failed_payout(
 
 
 @router.post("/payouts/simulate-complete/{payout_id}")
-async def simulate_payout_completion(
+def simulate_payout_completion(
     payout_id: int,
     background_tasks: BackgroundTasks,
     success: bool = True,

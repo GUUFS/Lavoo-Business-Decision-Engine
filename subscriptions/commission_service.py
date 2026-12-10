@@ -93,11 +93,8 @@ def _as_utc(dt: "datetime | None") -> "datetime | None":
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
-# Awarded to the SUBSCRIBER themselves (not a referrer) every time one of
-# their subscription payments succeeds. Pro or Premium is worked out from
-# the amount paid, compared with the live Stripe prices
-# (subscriptions/plan_prices.py).
-PLAN_CHOPS = {"pro": 1500, "premium": 3000}
+# Plan chops (Pro 3,000 and Premium 5,000 per paid subscription) live in
+# api/services/chops_ledger.py (PLAN_CHOPS), with every other award.
 
 # A payment is "real" for chops/stats purposes under a different word per
 # provider (Flutterwave writes "successful", Stripe "completed") — same set
@@ -348,48 +345,15 @@ class CommissionService:
 
     @staticmethod
     def _award_plan_signup_chops(subscription, db: Session) -> None:
-        """Pay the subscriber themselves chops once per successful
-        subscription payment — initial purchase and every renewal each
-        earn it once, but never twice for the SAME payment. Amount depends
-        on which plan (Pro vs Premium) they actually paid for, resolved via
-        _resolve_plan_tier; skipped entirely if that can't be determined.
-
-        Idempotency: Subscriptions.chops_awarded is the guard, checked and
-        set on the SAME row this payment created/updated — not derived from
-        status or counted some other indirect way. This is what makes a
-        webhook redelivery for the same payment event safe even on the one
-        path (_create_active_subscription_record in stripe.py, for an
-        incomplete -> active transition) that reuses an existing row and
-        calls calculate_commission again on it: the second call sees
-        chops_awarded already True and does nothing.
-        """
-        if (subscription.status or "").lower() not in PAID_SUBSCRIPTION_STATUSES:
-            return
-
-        if getattr(subscription, "chops_awarded", False):
-            return
-
-        tier = CommissionService._subscription_tier(subscription)
-        if tier is None:
-            logger.info(
-                f"[PLAN SIGNUP CHOPS] subscription={subscription.id} amount="
-                f"{subscription.amount} {subscription.currency} didn't match a known "
-                f"Pro/Premium price point — skipping chops"
-            )
-            return
-
-        user = db.query(User).filter(User.id == subscription.user_id).first()
-        if not user:
-            return
-
-        chops = PLAN_CHOPS[tier]
-        user.total_chops = (user.total_chops or 0) + chops
-        subscription.chops_awarded = True
-        db.flush()
-        logger.info(
-            f"[PLAN SIGNUP CHOPS] Awarded {chops} chops ({tier}) to user {user.id} "
-            f"for subscription={subscription.id} ({subscription.amount} {subscription.currency})"
-        )
+        """The chops a payment earns (api/services/chops_ledger.py):
+          - the subscriber: their plan's chops once for this subscription,
+            whatever its length (Pro 3,000, Premium 5,000);
+          - the referrer, if this subscriber joined with their code: 20.
+        Each is recorded against this payment, so a webhook that arrives
+        twice gives nothing extra and a refund takes back exactly these."""
+        from api.services import chops_ledger
+        chops_ledger.grant_plan_chops(db, subscription)
+        chops_ledger.award_referral_subscription(db, subscription)
 
     @staticmethod
     def calculate_commission(subscription, db: Session, already_settled: bool = False):
@@ -570,6 +534,11 @@ class CommissionService:
         subscription.status = "refunded" if reason == "refund" else "disputed"
         subscription.subscription_status = "Payment failed"
         db.flush()
+
+        # The chops this payment gave (plan months, the referrer's 20) are
+        # taken back too (api/services/chops_ledger.py). Safe on a repeat.
+        from api.services import chops_ledger
+        chops_ledger.reverse_for_subscription(db, subscription, reason)
 
         user = db.query(User).filter(User.id == subscription.user_id).first()
         if user:

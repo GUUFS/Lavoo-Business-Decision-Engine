@@ -473,6 +473,7 @@ class BusinessAnalysis(Base):
     execution_roadmap = Column(JSON, nullable=True)  # [{phase, days, title, tasks}]
     roadmap_task_summaries = Column(JSON, nullable=True)  # {task_frontend_id: word-capped summary} — reflection post titles, computed once and cached here
     exclusions_note = Column(Text, nullable=True)  # What was excluded and why
+    based_on = Column(Text, nullable=True)  # "Based on: what you told us and your website (example.com)", shown on the result
     motivational_quote = Column(Text, nullable=True)  # LLM-generated quote
 
     # Admin Monitoring Fields
@@ -699,13 +700,9 @@ class Subscriptions(Base):
     start_date = Column(DateTime(timezone=True), nullable=False)
     end_date = Column(DateTime(timezone=True), nullable=False)
 
-    # Idempotency key for the subscriber's plan chops (1500 Pro / 3000
-    # Premium — see CommissionService._award_plan_signup_chops): one row is
-    # one real payment, so this is set True the moment that row's chops are
-    # given, and checked first so a webhook retry for the SAME row can't
-    # double-award. Default False, not nullable-and-unset, so an old row
-    # that predates this column reads as "not yet awarded" rather than NULL
-    # being ambiguous between "never checked" and "already awarded."
+    # True once this payment's plan chops were given. Payments from 8 December
+    # 2026 have each award in chops_awards (api/services/chops_ledger.py);
+    # older ones got a one-off 1,500 Pro / 3,000 Premium. A refund sets it False.
     chops_awarded = Column(Boolean, default=False, server_default="false")
 
     # Which plan this payment was for ('pro' or 'premium') and which price
@@ -1030,6 +1027,34 @@ class UserAlert(Base):
 
 
 '''Referrals Table'''
+class ChopsAward(Base):
+    """One award of chops, kept so every award can be checked and undone
+    (api/services/chops_ledger.py).
+
+    reason: signup (50, no referral), referred_signup (80, joined with a
+    referral code), referrer (80, to the person whose code it was),
+    plan (a paid subscription, once whatever its length: Pro 3,000, Premium 5,000),
+    referral_subscription (20, to the referrer when their referral pays).
+    Awards for a payment carry its subscription_id, so a refund takes back
+    exactly those (reversed_at is set; the row stays as history).
+    The unique key stops the same payment's award being given twice."""
+    __tablename__ = "chops_awards"
+    __table_args__ = (
+        UniqueConstraint("subscription_id", "reason", "month_number", name="uq_chops_award_payment_month"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount = Column(Integer, nullable=False)
+    reason = Column(String(40), nullable=False, index=True)
+    subscription_id = Column(Integer, ForeignKey("subscriptions.id", ondelete="SET NULL"), nullable=True, index=True)
+    month_number = Column(Integer, nullable=True)  # plan only: 1 = the payment's award (0 = an old award taken back)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+    reversed_at = Column(DateTime(timezone=True), nullable=True)
+    reversed_reason = Column(String(40), nullable=True)  # refund | dispute
+
+
 class Referral(Base):
     __tablename__ = "referrals"
 
@@ -1257,7 +1282,16 @@ class GuestCheckup(Base):
     utm_campaign = Column(String(150), nullable=True)
     claimed_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     claimed_at = Column(DateTime(timezone=True), nullable=True)
+    # "Email me my check-up": the address it went to, and how often (at most 3).
+    contact_email = Column(String(255), nullable=True)
+    emailed_count = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    # When it completed or failed (Engine Health shows how long each one took).
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    # The early result the visitor was shown (problems, plan titles and first
+    # steps), saved the moment it is shown: "Email me my check-up" and the
+    # resume link work from it even before the full analysis is saved.
+    teaser = Column(JSONB, nullable=True)
 
 
 class AcquisitionEvent(Base):

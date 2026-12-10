@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/user", tags=["User Stats"])
 
 
 @router.get("/stats")
-async def get_user_stats(
+def get_user_stats(
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -317,9 +317,9 @@ def _compute_badges(
             "icon": "Gift",
             "color": "#2dbe6e",
             "earned": True,
-            "description": "Created your Lavoo account and received 50 initial signup bonus chops.",
+            "description": "Created your Lavoo account and received the sign-up chops (50, or 80 with a referral code).",
             "progress": 100,
-            "reward": "50 Bonus Chops + Starter Badge"
+            "reward": "Sign-up Chops + Starter Badge"
         },
         {
             "id": "growth_pack",
@@ -458,7 +458,7 @@ def _compute_badges(
 
 
 @router.get("/progress")
-async def get_user_progress(
+def get_user_progress(
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):

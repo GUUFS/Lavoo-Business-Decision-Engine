@@ -29,7 +29,7 @@ def extract_user_id(current_user):
 
 
 @router.get("/referrals/stats")
-async def get_referral_stats(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_referral_stats(current_user = Depends(get_current_user), db: Session = Depends(get_db)):
     """Get referral statistics for the current user"""
     try:
         user_id = extract_user_id(current_user)
@@ -102,7 +102,7 @@ async def get_referral_stats(current_user = Depends(get_current_user), db: Sessi
 
 
 @router.get("/referrals")
-async def get_user_referrals(current_user = Depends(get_current_user), db: Session = Depends(get_db), skip: int = 0, limit: int = 50):
+def get_user_referrals(current_user = Depends(get_current_user), db: Session = Depends(get_db), skip: int = 0, limit: int = 50):
     """Get all referrals made by the current user"""
     try:
         user_id = extract_user_id(current_user)
@@ -138,7 +138,7 @@ async def get_user_referrals(current_user = Depends(get_current_user), db: Sessi
 
 
 @router.get("/users/{user_id}/referral-count")
-async def get_user_referral_count(user_id: int, db: Session = Depends(get_db)):
+def get_user_referral_count(user_id: int, db: Session = Depends(get_db)):
     """Get referral count for a specific user"""
     try:
         user = db.query(User).filter(User.id == user_id).first()
@@ -165,7 +165,7 @@ async def get_user_referral_count(user_id: int, db: Session = Depends(get_db)):
 
 # Health check
 @router.get("/referrals/health")
-async def health_check():
+def health_check():
     """Health check endpoint"""
     return {
         "status": "healthy",

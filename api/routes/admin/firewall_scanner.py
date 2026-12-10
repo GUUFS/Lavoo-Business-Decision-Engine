@@ -31,7 +31,7 @@ class FirewallRuleUpdate(BaseModel):
 
 
 @router.post("/firewall/initialize")
-async def initialize_firewall(db: Session = Depends(get_db), _user=Depends(admin_required)):
+def initialize_firewall(db: Session = Depends(get_db), _user=Depends(admin_required)):
     """Initialize default firewall rules"""
     try:
         initialize_default_firewall_rules(db)
@@ -43,7 +43,7 @@ async def initialize_firewall(db: Session = Depends(get_db), _user=Depends(admin
 
 
 @router.get("/firewall/rules")
-async def get_firewall_rules(db: Session = Depends(get_db), _user=Depends(admin_required)):
+def get_firewall_rules(db: Session = Depends(get_db), _user=Depends(admin_required)):
     """Get all firewall rules"""
     try:
         result = db.execute(text("""
@@ -73,7 +73,7 @@ async def get_firewall_rules(db: Session = Depends(get_db), _user=Depends(admin_
 
 
 @router.post("/firewall/rules")
-async def create_firewall_rule(
+def create_firewall_rule(
     rule: FirewallRuleCreate,
     db: Session = Depends(get_db),
     _user=Depends(admin_required)
@@ -106,7 +106,7 @@ async def create_firewall_rule(
 
 
 @router.patch("/firewall/rules/{rule_id}")
-async def update_firewall_rule(
+def update_firewall_rule(
     rule_id: int,
     update: FirewallRuleUpdate,
     db: Session = Depends(get_db),
@@ -132,7 +132,7 @@ async def update_firewall_rule(
 
 
 @router.delete("/firewall/rules/{rule_id}")
-async def delete_firewall_rule(
+def delete_firewall_rule(
     rule_id: int,
     db: Session = Depends(get_db),
     _user=Depends(admin_required)
@@ -175,7 +175,7 @@ async def run_database_scan(db: Session = Depends(get_db), _user=Depends(admin_r
 
 
 @router.get("/scans")
-async def get_vulnerability_scans(db: Session = Depends(get_db), _user=Depends(admin_required)):
+def get_vulnerability_scans(db: Session = Depends(get_db), _user=Depends(admin_required)):
     """Get vulnerability scan history"""
     try:
         result = db.execute(text("""

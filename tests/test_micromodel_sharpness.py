@@ -259,3 +259,37 @@ def test_new_question_kinds_are_classified():
     from decision_engine.clarity_reasoner import classify_question
     assert classify_question(texts("I'm a content creator and I want my content to change lives")[0]) == "missing_content_type"
     assert classify_question(texts("I want to start a business")[1]) == "missing_idea_fit"
+
+
+# ── New ideas whose niche isn't chosen (live check-up, 9 December 2026) ─────
+
+def test_a_game_idea_with_no_niche_is_asked_who_it_is_for_not_revenue():
+    """Asked "what's one concrete number (monthly revenue...)" and used the
+    user's old soap business: neither fits a game that doesn't exist yet."""
+    prompt = ("I want to develop a game that would blow up and fetch me money but i don't know "
+              "the niche to develop the game in")
+    result = reason(prompt, history={"business": "Bathing Soap and skin care products"})
+    qs = [q["question"] for q in build_questions(result)]
+    assert qs[0].startswith("Who do you picture playing your game")
+    assert "money and time a week" in qs[1]
+    assert not any("monthly revenue" in q for q in qs)
+    assert not any("Soap" in line for line in result["trace"])
+
+
+def test_a_bare_new_app_is_asked_what_it_does():
+    qs = texts("I want to build an app")
+    assert qs[0] == "What does your app do, and who is it for?"
+
+
+def test_an_app_with_its_purpose_named_gets_launch_questions():
+    qs = texts("I want to build an app for nurses to track shifts")
+    assert len(qs) == 1 and "budget and timeline" in qs[0]
+
+
+def test_improving_an_existing_business_is_not_a_new_venture():
+    assert reason("We want to create a better onboarding for our users")["facts"]["problem_types"][:1] != ["start"]
+
+
+def test_the_niche_question_is_classified():
+    from decision_engine.clarity_reasoner import classify_question
+    assert classify_question(texts("I want to build an app but not sure which niche")[0]) == "missing_niche"

@@ -64,7 +64,7 @@ GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 
 
 @router.get("/login")
-async def google_login(
+def google_login(
     ref: Optional[str] = Query(None),
     utm_source: Optional[str] = Query(None),
     utm_campaign: Optional[str] = Query(None),
@@ -256,34 +256,43 @@ async def google_callback(
                 db.flush()  # assigns user.id, needed for the Referral row below
                 logger.info(f"New user created via Google OAuth: {email}")
 
+                # Sign-up chops (api/services/chops_ledger.py): 50 with no
+                # referral code; 80 each to the new member and the referrer
+                # with one. A staff member from the pool gets none.
+                from api.services import chops_ledger
+                referrer_chops = chops_ledger.award_signup_chops(db, user, referrer, via_staff_pool)
                 if referrer:
                     referrer.referral_count = (referrer.referral_count or 0) + 1
-                    user.total_chops = (user.total_chops or 0) + 100
-                    referrer.total_chops = (referrer.total_chops or 0) + 50
-                    referrer.referral_chops = (referrer.referral_chops or 0) + 50
-
                     db.add(Referral(
                         referrer_id=referrer.id,
                         referred_user_id=user.id,
-                        chops_awarded=50,
+                        chops_awarded=referrer_chops,
                         created_at=datetime.now(timezone.utc),
                         via_staff_pool=via_staff_pool,
                     ))
-                    NotificationService.create_notification(
-                        db=db,
-                        user_id=user.id,
-                        type=NotificationType.REFERRAL_REGISTERED.value,
-                        title="Welcome Bonus!",
-                        message=(
-                            "You received 100 chops for joining Lavoo!" if via_staff_pool
-                            else "You received 100 chops for joining via a referral link."
-                        ),
-                        link="/dashboard/earnings",
-                    )
+                    if not via_staff_pool:
+                        NotificationService.create_notification(
+                            db=db,
+                            user_id=referrer.id,
+                            type=NotificationType.REFERRAL_REGISTERED.value,
+                            title=f"New referral! +{referrer_chops} chops",
+                            message=f"{user.name} signed up with your referral code. You earned {referrer_chops} chops!",
+                            link="/dashboard/referrals",
+                        )
                     logger.info(
                         f"New user created via Google OAuth with "
                         f"{'staff-pool assignment' if via_staff_pool else f'referral: {referral_code}'}"
                     )
+                joined_chops = chops_ledger.REFERRED_SIGNUP_CHOPS if referrer_chops else chops_ledger.SIGNUP_CHOPS
+                NotificationService.create_notification(
+                    db=db,
+                    user_id=user.id,
+                    type=NotificationType.REFERRAL_REGISTERED.value,
+                    title="Welcome Bonus!",
+                    message=(f"You received {joined_chops} chops for joining with a referral code." if referrer_chops
+                             else f"You received {joined_chops} chops for joining Lavoo!"),
+                    link="/dashboard/earnings",
+                )
 
             update_login_streak(db, user)
 

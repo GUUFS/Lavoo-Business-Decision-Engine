@@ -229,6 +229,57 @@ app.add_middleware(_StreamingSafeGZipMiddleware, minimum_size=500)
 # Initialize and Register Firewall Middleware
 app.add_middleware(FirewallMiddleware)
 
+
+class _CrashAnswerMiddleware:
+    """
+    A request that crashes gets a real answer the website can read:
+    HTTP 500 with {"detail": "Something went wrong on our side. Please try again."}.
+
+    Before, an unexpected error went to Starlette's last-resort handler, which
+    sits outside CORSMiddleware: its 500 had no CORS headers, so the browser
+    hid it and the page could only say "Failed to fetch" (seen on sign-up,
+    UX review of 5 December 2026). This sits inside CORSMiddleware, so the
+    answer carries the CORS headers. A reply that had already started (a
+    stream) can't be replaced, so that error is passed on as before.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        # 1. Only HTTP requests (not the startup events or websockets).
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_and_note(message):
+            """Pass each part of the reply on, noting when it has started."""
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_and_note)
+        except Exception as exc:
+            # 2. Logged (and sent to Sentry when it is set up), with the address.
+            logger.error(f"Unhandled error on {scope.get('method')} {scope.get('path')}: {exc!r}", exc_info=True)
+            try:
+                import sentry_sdk
+                sentry_sdk.capture_exception(exc)
+            except Exception:
+                pass
+            if started:
+                raise
+            # 3. A plain 500 the page can show, with CORS headers added outside.
+            from fastapi.responses import JSONResponse
+            answer = JSONResponse(status_code=500, content={"detail": "Something went wrong on our side. Please try again."})
+            await answer(scope, receive, send)
+
+
+app.add_middleware(_CrashAnswerMiddleware)
+
 # Enable CORS for (React form requests)
 # CORSMiddleware MUST be added after FirewallMiddleware to be the outermost layer
 # (FastAPI processes middlewares in reverse order of addition)
@@ -244,7 +295,7 @@ app.add_middleware(
 # Health check endpoint for monitoring (Railway, Render, DigitalOcean, etc.)
 @app.api_route("/health", methods=["GET", "HEAD"])
 @app.api_route("/api/health", methods=["GET", "HEAD"]) # Alias for consistency
-async def health_check():
+def health_check():
     """
     Liveness / readiness probe for Railway, Docker HEALTHCHECK, load balancers, etc.
 
@@ -278,7 +329,7 @@ async def health_check():
 
 
 @app.get("/api/beta-status")
-async def get_beta_status(
+def get_beta_status(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -1191,6 +1242,9 @@ async def run_payout_integrity_check_job():
             with SessionLocal() as db:
                 result = await asyncio.to_thread(PayoutService.check_payout_system_integrity, db)
             logger.info("[payout-integrity-job] status=%s checks=%s", result["status"], result["checks"])
+            # Kept for the admin Engine Health page, which shows the latest
+            # result without calling Stripe and Flutterwave again.
+            PayoutService._last_integrity_result = result
 
             if result["status"] != "healthy":
                 now = datetime.now(timezone.utc)
@@ -2135,10 +2189,40 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     """
-    FastAPI shutdown handler. Currently only responsible for closing the
+    FastAPI shutdown handler: lets running check-ups finish, then closes the
     (optional) Redis connection used by the cache layer.
+
+    A deploy or restart used to stop check-ups halfway (every failed
+    check-up from 2 to 8 December 2026 was "the server restarted mid-run";
+    one visitor had already seen their result). Now the old server
+    waits up to SHUTDOWN_WAIT_SECONDS for them. Railway must give it that
+    long: set RAILWAY_DEPLOYMENT_DRAINING_SECONDS (180) on the service.
     """
+    await _wait_for_running_checkups()
     await close_cache()
+
+
+# Longest the old server waits for running check-ups when it is stopped
+# (a check-up takes about 60-90 s; keep under RAILWAY_DEPLOYMENT_DRAINING_SECONDS).
+SHUTDOWN_WAIT_SECONDS = 150
+
+
+async def _wait_for_running_checkups(limit: float = SHUTDOWN_WAIT_SECONDS) -> int:
+    """Wait (up to `limit` seconds) for the check-ups still running: the
+    signed-in ones and the ad page's. Returns how many were still running."""
+    # 1. The running work: signed-in check-ups, and the ad page's (which also
+    #    holds its short follow-up tasks).
+    from api.routes.decision_engine.analyzer import _running_analyses
+    from api.routes.public_checkup import _running
+    tasks = [entry["task"] for entry in _running_analyses.values() if entry.get("task") and not entry["task"].done()]
+    tasks += [task for task in _running if not task.done()]
+    if not tasks:
+        return 0
+    # 2. Wait for them, but not forever.
+    logger.info("[shutdown] waiting up to %ss for %s running check-up task(s)", limit, len(tasks))
+    done, pending = await asyncio.wait(tasks, timeout=limit)
+    logger.info("[shutdown] %s finished, %s still running at the limit", len(done), len(pending))
+    return len(tasks)
 
 # Include API routers (specific routes)
 # app.include_router(ai.router, prefix="/api")  # DEPRECATED: ai_db uses deleted analyst_db module

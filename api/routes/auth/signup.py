@@ -3,7 +3,7 @@
 # import the fastAPI library into
 import os
 
-from fastapi import APIRouter, Depends, Form, HTTPException
+from fastapi import APIRouter, Depends, Form, HTTPException, Response
 
 from datetime import datetime, timedelta, timezone
 
@@ -64,6 +64,10 @@ def signup(
     confirm_password: str = Form(...),
     company_name: str = Form(None),
     referrer_code: str = Form(None),
+    # True when the person typed the code into the sign-up form's referral
+    # box (not a ?ref= link): a code that doesn't exist is then refused, so
+    # they can fix a typo instead of silently losing the 80 chops.
+    referral_code_typed: bool = Form(False),
     utm_source: str = Form(None),
     utm_campaign: str = Form(None),
     db: Session = Depends(get_db),
@@ -102,6 +106,8 @@ def signup(
         if referrer:
             referrer_code_clean = search_code
             logger.info(f"[SIGNUP] Referral code '{search_code}' validated for referrer ID {referrer.id}")
+        elif referral_code_typed:
+            raise HTTPException(status_code=400, detail="We couldn't find that referral code. Check it, or leave the box empty.")
         else:
             logger.warning(f"[SIGNUP] Unrecognized referral code '{search_code}' — continuing without a referrer")
 
@@ -161,6 +167,7 @@ def signup(
 @router.post("/signup/verify")
 def verify_signup(
     background_tasks: BackgroundTasks,
+    response: Response,
     email: str = Form(...),
     code: str = Form(...),
     db: Session = Depends(get_db),
@@ -266,45 +273,41 @@ def verify_signup(
     db.flush()
     logger.info(f"[SIGNUP VERIFY] User object added, new user ID: {new_user.id}")
 
+    # Sign-up chops (api/services/chops_ledger.py): 50 with no referral code;
+    # 80 to the new member and 80 to the referrer with one. A staff member
+    # assigned from the pool is recorded as the referrer but gets no chops.
+    from api.services import chops_ledger
+    referrer_chops = chops_ledger.award_signup_chops(db, new_user, referrer, via_staff_pool)
     if referrer:
         logger.info(f"[SIGNUP VERIFY] Processing referral for referrer ID: {referrer.id}")
         referrer.referral_count = (referrer.referral_count or 0) + 1
-
-        new_user.total_chops = (new_user.total_chops or 0) + 100
-        referrer.total_chops = (referrer.total_chops or 0) + 50
-        referrer.referral_chops = (referrer.referral_chops or 0) + 50
-
-        referral = Referral(
+        db.add(Referral(
             referrer_id=referrer.id,
             referred_user_id=new_user.id,
-            chops_awarded=50,
+            chops_awarded=referrer_chops,
             created_at=datetime.now(timezone.utc),
             via_staff_pool=via_staff_pool,
-        )
-        db.add(referral)
-
-        NotificationService.create_notification(
-            db=db,
-            user_id=new_user.id,
-            type=NotificationType.REFERRAL_REGISTERED.value,
-            title="Welcome Bonus!",
-            message=(
-                "You received 100 chops for joining Lavoo!" if via_staff_pool
-                else "You received 100 chops for joining via a referral link."
-            ),
-            link="/dashboard/earnings"
-        )
-        NotificationService.create_notification(
-            db=db,
-            user_id=referrer.id,
-            type=NotificationType.REFERRAL_REGISTERED.value,
-            title="New Referral! +50 Chops",
-            message=(
-                f"{new_user.name} was assigned to you as a new referral. You earned 50 chops!" if via_staff_pool
-                else f"{new_user.name} signed up using your referral link. You earned 50 chops!"
-            ),
-            link="/dashboard/referrals"
-        )
+        ))
+        if not via_staff_pool:
+            NotificationService.create_notification(
+                db=db,
+                user_id=referrer.id,
+                type=NotificationType.REFERRAL_REGISTERED.value,
+                title=f"New referral! +{referrer_chops} chops",
+                message=f"{new_user.name} signed up with your referral code. You earned {referrer_chops} chops!",
+                link="/dashboard/referrals"
+            )
+    # The welcome note says what they got.
+    joined_chops = chops_ledger.REFERRED_SIGNUP_CHOPS if referrer_chops else chops_ledger.SIGNUP_CHOPS
+    NotificationService.create_notification(
+        db=db,
+        user_id=new_user.id,
+        type=NotificationType.REFERRAL_REGISTERED.value,
+        title="Welcome Bonus!",
+        message=(f"You received {joined_chops} chops for joining with a referral code." if referrer_chops
+                 else f"You received {joined_chops} chops for joining Lavoo!"),
+        link="/dashboard/earnings"
+    )
 
     db.delete(pending)
 
@@ -324,7 +327,15 @@ def verify_signup(
         new_user.name
     )
 
+    # Sign the new user straight in (tokens + cookies), so the website opens
+    # their account instead of sending them to the sign-in page. The old
+    # fields stay for anything that still reads them.
+    from api.routes.auth.login import sign_in
+    new_user.last_login = datetime.now(timezone.utc)
+    db.commit()
+    session = sign_in(new_user, response)
     return {
+        **session,
         "message": "User created successfully",
         "user_id": new_user.id,
         "referral_code": new_user.referral_code,

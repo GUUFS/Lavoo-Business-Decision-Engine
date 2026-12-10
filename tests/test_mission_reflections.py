@@ -5,6 +5,7 @@ Completing a step earns nothing by itself; one reflection earns exactly
 20 chops (once per step) and is shown under the step's task in All Tasks,
 all from one call.
 """
+from tests.handler_call import run_handler
 import asyncio
 
 from api.routes.user.missions import MissionStepComplete, complete_mission_step, get_mission_details
@@ -27,7 +28,7 @@ def _mission(db, email):
 
 def _complete(db, user, analysis, step, reflection=None):
     """POST /missions/{id}/steps/{step}/complete."""
-    return asyncio.run(complete_mission_step(analysis.id, step, MissionStepComplete(reflection=reflection), db, user))
+    return run_handler(complete_mission_step(analysis.id, step, MissionStepComplete(reflection=reflection), db, user))
 
 
 def test_completing_a_step_earns_nothing_and_a_reflection_earns_20(db):
@@ -50,7 +51,7 @@ def test_the_reflection_shows_under_its_task_and_counts_once(db):
     _complete(db, user, analysis, 3, "Two farmers replied")
     # Sent again (e.g. a retry): saved, but no more chops.
     assert _complete(db, user, analysis, 3, "Two farmers replied")["data"]["chops_earned"] == 0
-    steps = asyncio.run(get_mission_details(analysis.id, db, user))["data"]["steps"]
+    steps = run_handler(get_mission_details(analysis.id, db, user))["data"]["steps"]
     step3 = next(s for s in steps if s["day"] == 3)
     assert step3["done"] and step3["reflection"] == "Two farmers replied"
     assert step3["comments"][0]["text"] == "Two farmers replied"  # task-1-0, as the app numbers it

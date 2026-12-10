@@ -55,7 +55,7 @@ def get_month_ranges():
 
 
 @router.get("/user/me")
-async def get_current_user_data(
+def get_current_user_data(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -78,7 +78,7 @@ async def get_current_user_data(
 
 
 @router.get("/earnings/summary")
-async def get_earnings_summary(
+def get_earnings_summary(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -217,7 +217,7 @@ async def get_earnings_summary(
 
 
 @router.get("/api/referrals/stats")
-async def get_referral_stats(
+def get_referral_stats(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -269,7 +269,7 @@ async def get_referral_stats(
 
 
 @router.get("/earnings/monthly")
-async def get_monthly_performance(
+def get_monthly_performance(
     months: int = 6,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -416,7 +416,7 @@ async def get_monthly_performance(
 
 
 @router.get("/earnings/available-years")
-async def get_available_years(
+def get_available_years(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -441,7 +441,7 @@ async def get_available_years(
 
 
 @router.get("/earnings/monthly/{year}/{month}")
-async def get_monthly_metrics_for_period(
+def get_monthly_metrics_for_period(
     year: int,
     month: int,
     current_user: User = Depends(get_current_user),
@@ -565,7 +565,7 @@ async def get_monthly_metrics_for_period(
 
 
 @router.get("/earnings/health")
-async def health_check():
+def health_check():
     """Health check endpoint"""
     return {
         "status": "healthy",

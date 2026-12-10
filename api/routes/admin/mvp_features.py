@@ -111,7 +111,7 @@ class ToggleFeatureRequest(BaseModel):
 
 # ── Admin endpoints ───────────────────────────────────────────────────────────
 @admin_router.get("")
-async def list_mvp_features(
+def list_mvp_features(
     _=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -121,7 +121,7 @@ async def list_mvp_features(
 
 
 @admin_router.patch("/{feature_id}")
-async def toggle_mvp_feature(
+def toggle_mvp_feature(
     feature_id: int,
     body: ToggleFeatureRequest,
     _=Depends(admin_required),
@@ -163,7 +163,7 @@ async def toggle_mvp_feature(
 
 # ── Public endpoints ──────────────────────────────────────────────────────────
 @public_router.get("")
-async def get_mvp_features(db: Session = Depends(get_db)):
+def get_mvp_features(db: Session = Depends(get_db)):
     """Customer app polls this to get current feature flags."""
     seed_features_if_empty(db)
     features = db.query(MvpFeature).order_by(MvpFeature.id).all()

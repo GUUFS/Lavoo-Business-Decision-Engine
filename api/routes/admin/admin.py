@@ -916,7 +916,7 @@ async def update_user_status(
 # =============================================================================
 
 @router.post("/fix-expired-subscriptions")
-async def fix_expired_subscriptions(
+def fix_expired_subscriptions(
     _admin=Depends(admin_required),
     db: Session = Depends(get_db),
 ):
@@ -965,7 +965,7 @@ def _charge_beta_user_stripe(user_id: int):
 
 
 @router.post("/charge-beta-users")
-async def charge_beta_users(
+def charge_beta_users(
     background_tasks: BackgroundTasks,
     _admin=Depends(admin_required),
     db: Session = Depends(get_db),

@@ -1057,6 +1057,46 @@ class EmailService:
                                 self._simple_layout("You're a Lavoo Partner", body, "Open your dashboard",
                                                     f"{self.frontend_url}/l/earnings"), text)
 
+    def send_checkup_summary(self, user_email: str, teaser: dict, resume_link: str):
+        """
+        "Email me my check-up" on the ad check-up's result (UX review,
+        5 December 2026: a visitor whose sign-up failed left with nothing).
+        It holds what the page showed: the problems, each plan's title and
+        first step, and a button back to the check-up to see the full plan.
+        Everything from the analysis is escaped.
+        """
+        import html as _html
+        esc = lambda value: _html.escape(str(value or ""))  # noqa: E731
+        # 1. The Primary and Secondary Problems.
+        primary = teaser.get("primary_problem") or {}
+        secondary = teaser.get("secondary_problems") or []
+        body = (f"<p>Here is your Lavoo check-up, so you don't lose it.</p>"
+                f"<h2 style=\"font-size: 18px;\">Your main problem: {esc(primary.get('title'))}</h2>"
+                f"<p>{esc(primary.get('description'))}</p>"
+                f"<p><strong>If you leave it:</strong> {esc(primary.get('consequence'))}</p>")
+        if secondary:
+            body += "<h3>Also holding you back</h3><ul>" + "".join(
+                f"<li><strong>{esc(item.get('title'))}</strong>: {esc(item.get('description'))}</li>"
+                for item in secondary) + "</ul>"
+        # 2. Each plan's title and first step.
+        previews = teaser.get("action_plan_previews") or [{"title": t} for t in teaser.get("action_plan_titles") or []]
+        if previews:
+            body += "<h3>Your plan, in order</h3><ol>" + "".join(
+                f"<li><strong>{esc(p.get('title'))}</strong>"
+                + (f"<br>First step: {esc(p.get('first_step'))}" if p.get("first_step") else "") + "</li>"
+                for p in previews) + "</ol>"
+        if teaser.get("based_on"):
+            body += f"<p style=\"color: #666; font-size: 13px;\">{esc(teaser['based_on'])}</p>"
+        body += "<p>Create your free account to see every step, what to stop doing and your daily Missions.</p>"
+        # 3. The plain-text copy and the send.
+        text = (f"Your Lavoo check-up\n\nYour main problem: {primary.get('title') or ''}\n"
+                f"{primary.get('description') or ''}\n\n"
+                + "\n".join(f"{i}. {p.get('title') or ''}" + (f"\n   First step: {p['first_step']}" if p.get("first_step") else "")
+                            for i, p in enumerate(previews, 1))
+                + f"\n\nSee your full plan: {resume_link}")
+        return self._send_email(user_email, "", "Your Lavoo check-up",
+                                self._simple_layout("Your Lavoo check-up", body, "See my full plan", resume_link), text)
+
     def send_admin_message(self, user_email: str, name: str, subject: str, message: str):
         """An admin's own message to a user (admin "Email a user" page). The
         text is escaped, so whatever the admin types can't break the email;

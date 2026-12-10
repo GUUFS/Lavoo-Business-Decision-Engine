@@ -82,14 +82,25 @@ def test_logged_errors_show_by_area():
     monitoring.record_request("POST", "/api/stripe/webhook", 500)
     monitoring.record_request("GET", "/api/profile", 404)
     assert [e["area"] for e in monitoring.recent_errors()] == ["email", "payments"]
-    status, detail = health._server_errors()
-    assert status == "warn" and "payments 1" in detail and "/api/stripe/webhook" in detail
+    status, detail, extra = health._server_errors()
+    assert status == "warn" and "1 request(s) failed" in detail and "2 error(s)" in detail
+    assert extra["facts"] == [["Failed: POST /api/stripe/webhook", "1 time(s)"]]
+    assert {r["error"] for r in extra["runs"]} == {"Webhook signature check failed", "Resend answered 500"}
     assert len(monitoring.recent_failed_requests()) == 1
 
 
-def test_engine_health_has_no_payments_check():
-    """Engine Health is about the decision engine; payments have their own check on the Revenue page."""
-    assert not hasattr(health, "_payments")
+def test_the_same_problem_on_many_posts_shows_once():
+    """The 8 December error: every Build Room post page failed the same way."""
+    monitoring.install()
+    monitoring._errors.clear()
+    monitoring._failed_requests.clear()
+    for post in (231, 232, 231):
+        monitoring.record_request("GET", f"/api/community/public/posts/{post}", 500)
+        logging.getLogger("api.main").error("Unhandled error on GET: NameError(\"name 'is_indexable' is not defined\")")
+    status, detail, extra = health._server_errors()
+    assert extra["facts"] == [["Failed: GET /api/community/public/posts/{id}", "3 time(s)"]]
+    assert len(extra["runs"]) == 1 and extra["runs"][0]["status"] == "3×"
+    assert "1 different problem(s)" in detail and "NameError" in extra["fix"]
 
 
 def test_a_stopped_job_is_reported():

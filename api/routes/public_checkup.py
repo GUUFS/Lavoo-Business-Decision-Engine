@@ -24,7 +24,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
 from api.routes.auth.login import get_current_user
@@ -42,6 +42,8 @@ router = APIRouter(prefix="/api/public/checkup", tags=["public-checkup"])
 class GuestCheckupRequest(BaseModel):
     """What the checkup page sends."""
     business_goal: str = Field(..., max_length=4000)
+    # The business's own page (website, Instagram, LinkedIn, TikTok Shop, Etsy...), optional.
+    business_link: str | None = Field(None, max_length=500)
     visitor_id: str | None = Field(None, max_length=64)   # random id the browser keeps
     utm_source: str | None = Field(None, max_length=100)
     utm_campaign: str | None = Field(None, max_length=150)
@@ -50,6 +52,11 @@ class GuestCheckupRequest(BaseModel):
     fbp: str | None = Field(None, max_length=200)
     fbc: str | None = Field(None, max_length=300)
     page_url: str | None = Field(None, max_length=1000)
+
+
+class EmailRequest(BaseModel):
+    """"Email me my check-up": where to send it."""
+    email: EmailStr
 
 
 class ClaimRequest(BaseModel):
@@ -185,6 +192,11 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
 
     # 2. Check the text and the free limits, then record the check-up (429 = sign up instead).
     goal = guest_checkup.clean_goal(body.business_goal)
+    from decision_engine.business_link import based_on_line, clean_link, link_notes, read_link
+    try:
+        link = clean_link(body.business_link)
+    except ValueError as bad_link:
+        raise HTTPException(status_code=400, detail=str(bad_link))
     row = guest_checkup.start(db, goal, body.visitor_id, guest_checkup.hash_ip(_client_ip(request)),
                               body.utm_source, body.utm_campaign)
     # Read these now, while the session still holds the row: once the answer
@@ -211,16 +223,30 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
         """The teaser, as soon as the problems and plan titles are ready: the
         visitor doesn't wait for the roadmap, the tool matching or the save
         (claim() waits for those instead)."""
-        await queue.put(("result", {"token": token, "teaser": guest_checkup.teaser_from_data(data)}))
+        early = guest_checkup.teaser_from_data(data)
+        await queue.put(("result", {"token": token, "teaser": early}))
         shown["teaser"] = True
+        # Kept on the row: emailing it and the resume link work from now on.
+        guest_checkup.save_teaser(task_db_ref["db"], checkup_id, early)
+
+    # The analysis's own session, also used to save the early result.
+    task_db_ref: dict = {"db": None}
 
     async def run():
         """4. The normal analysis, saved with no owner, in its own session."""
         task_db = _task_session()
+        task_db_ref["db"] = task_db
         try:
+            # The business's page (12 s at most); its text goes in the notes.
+            found_link = None
+            if link:
+                await progress(5, "Reading your page")
+                found_link = await read_link(link)
             result = await create_analyzer(task_db).analyze(user_query=goal, user_id=None,
                                                             progress_callback=progress,
-                                                            preview_callback=preview)
+                                                            preview_callback=preview,
+                                                            founder_context=link_notes(found_link),
+                                                            based_on=based_on_line(found_link))
             analysis_id = result["data"].get("analysis_id")
             if not analysis_id:
                 raise RuntimeError("Analysis completed without a saved analysis id")
@@ -302,13 +328,42 @@ def get_checkup(token: str, db: Session = Depends(get_db)):
     status = "running" if row.status == "started" else row.status
     data = {"token": token, "status": status, "claimed": row.status == "claimed", "teaser": None}
     if status in ("running", "failed"):
+        # The early result, if the visitor was already shown one.
+        data["teaser"] = row.teaser or None
         return {"success": True, "data": data}
     # 3. Finished: the teaser (its analysis may have been deleted since).
-    analysis = db.get(BusinessAnalysis, row.analysis_id) if row.analysis_id else None
-    if analysis is None:
+    data["teaser"] = guest_checkup.shown_teaser(db, row)
+    if data["teaser"] is None:
         raise HTTPException(status_code=404, detail="This check-up can't be found. Run a new one.")
-    data["teaser"] = guest_checkup.teaser(analysis)
     return {"success": True, "data": data}
+
+
+@router.post("/{token}/email")
+def email_checkup(token: str, body: EmailRequest, background_tasks: BackgroundTasks,
+                  db: Session = Depends(get_db)):
+    """
+    "Email me my check-up": sends the result the page shows (problems, each
+    plan's title and first step) with a link back to the check-up, so a
+    visitor who can't sign up right now doesn't lose it (UX review,
+    5 December 2026). At most 3 emails per check-up.
+    """
+    from emailing.email_service import email_service
+    # 1. A check-up whose result the visitor has seen: the full one once it is
+    #    saved, else the early one (it can be emailed while the rest finishes).
+    row = guest_checkup.find(db, token)
+    shown = guest_checkup.shown_teaser(db, row) if row else None
+    if shown is None:
+        raise HTTPException(status_code=404, detail="This check-up can't be found. Run a new one.")
+    # 2. Not too many times (the address can't be used to send mail at will).
+    if (row.emailed_count or 0) >= 3:
+        raise HTTPException(status_code=429, detail="This check-up has already been emailed 3 times. Check your inbox and spam folder.")
+    row.contact_email = str(body.email)[:255]
+    row.emailed_count = (row.emailed_count or 0) + 1
+    db.commit()
+    # 3. Sent after the answer, with a link that opens this check-up again.
+    resume = f"{email_service.frontend_url}/checkup?resume={token}"
+    background_tasks.add_task(email_service.send_checkup_summary, str(body.email), shown, resume)
+    return {"success": True, "message": f"Sent to {body.email}. Check your inbox (and spam folder) in a minute."}
 
 
 @router.post("/claim")

@@ -12,7 +12,7 @@ BASE_DIR = Path(__file__).parent
 
 # Supported file formats
 SUPPORTED_IMAGE_FORMATS: Set[str] = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".webp"}
-SUPPORTED_DOC_FORMATS: Set[str] = {".pdf", ".docx", ".txt"}
+SUPPORTED_DOC_FORMATS: Set[str] = {".pdf", ".docx", ".txt", ".csv", ".xlsx", ".xls"}
 
 # OCR settings (Tesseract)
 OCR_CONFIG = {
