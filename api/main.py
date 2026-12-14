@@ -2269,6 +2269,8 @@ app.include_router(admin_waitlist_routes.router, prefix="/api")  # /api/control/
 app.include_router(admin_user_emails_routes.router, prefix="/api")  # /api/control/user-emails (admin "Email a user")
 from api.routes.admin import payout_tracker as admin_payout_tracker_routes
 app.include_router(admin_payout_tracker_routes.router, prefix="/api")  # /api/control/payout-tracker (admin Payout Tracker)
+from api.routes.admin import creators as admin_creators_routes
+app.include_router(admin_creators_routes.router, prefix="/api")  # /api/control/creators (admin Creators: the UGC campaign)
 from api.routes.admin import account as admin_account_routes, activity as admin_activity_routes
 app.include_router(admin_account_routes.router, prefix="/api")  # /api/control/account (admin changes own password)
 app.include_router(admin_activity_routes.router, prefix="/api")  # /api/control/activity (who did what, and when)

@@ -295,7 +295,7 @@ def verify_signup(
                 type=NotificationType.REFERRAL_REGISTERED.value,
                 title=f"New referral! +{referrer_chops} chops",
                 message=f"{new_user.name} signed up with your referral code. You earned {referrer_chops} chops!",
-                link="/dashboard/referrals"
+                link="/l/earnings"
             )
     # The welcome note says what they got.
     joined_chops = chops_ledger.REFERRED_SIGNUP_CHOPS if referrer_chops else chops_ledger.SIGNUP_CHOPS

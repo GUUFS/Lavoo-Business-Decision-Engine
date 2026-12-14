@@ -221,7 +221,7 @@ def backfill_staff_referrals(
             db=db, user_id=staff.id, type=NotificationType.REFERRAL_REGISTERED.value,
             title="New Referral! +50 Chops",
             message=f"{user.name} was assigned to you as a new referral. You earned 50 chops!",
-            link="/dashboard/referrals",
+            link="/l/earnings",
         )
         assigned += 1
 

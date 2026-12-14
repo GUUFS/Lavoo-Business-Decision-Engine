@@ -128,13 +128,20 @@ def clean_goal(text: str | None) -> str:
 
 
 def start(db: Session, goal: str, visitor_id: str | None, ip_hash: str | None,
-          utm_source: str | None = None, utm_campaign: str | None = None) -> GuestCheckup:
-    """Check the limits and record a new guest checkup with its secret token."""
+          utm_source: str | None = None, utm_campaign: str | None = None,
+          referral_code: str | None = None) -> GuestCheckup:
+    """Check the limits and record a new guest checkup with its secret token.
+    referral_code: the code from a referral link (kept only when valid), so
+    whoever claims it later is credited to that referrer."""
+    from api.services.referral_credit import clean_code
+    # 1. Not over the free limits.
     check_limits(db, visitor_id, ip_hash)
+    # 2. The record, with the ad tags and the referral code it came with.
     row = GuestCheckup(
         token=secrets.token_urlsafe(24), visitor_id=(visitor_id or "")[:64] or None, ip_hash=ip_hash,
         business_goal=goal, status="started",
         utm_source=(utm_source or "")[:100] or None, utm_campaign=(utm_campaign or "")[:150] or None,
+        referral_code=clean_code(referral_code),
     )
     db.add(row)
     db.commit()
@@ -400,6 +407,12 @@ def claim(db: Session, token: str, user: User) -> int:
         and user.created_at > row.created_at
     ):
         user.acquisition_source = "facebook_ad"
+    # 4b. Came through a referral link (a creator's): a new account with no
+    #     referrer is credited to them, even if the code was lost on the way
+    #     (another device, the emailed link). api/services/referral_credit.py.
+    if row.referral_code:
+        from api.services.referral_credit import credit_from_checkup
+        credit_from_checkup(db, user, row.referral_code)
     # 5. Record it in their checkup history as 'guest': visible, but it doesn't
     #    use up a weekly or monthly checkup (it was run before they joined).
     db.add(CheckupUsage(user_id=user.id, created_at=row.created_at or datetime.now(UTC),
