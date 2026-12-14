@@ -1292,6 +1292,10 @@ class GuestCheckup(Base):
     # steps), saved the moment it is shown: "Email me my check-up" and the
     # resume link work from it even before the full analysis is saved.
     teaser = Column(JSONB, nullable=True)
+    # The referral code the visitor came with (a creator's lavoo.io/c/CODE
+    # link). A new account that claims this check-up is credited to that
+    # referrer, even on another device (api/services/referral_credit.py).
+    referral_code = Column(String(20), nullable=True, index=True)
 
 
 class AcquisitionEvent(Base):

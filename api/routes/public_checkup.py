@@ -47,6 +47,8 @@ class GuestCheckupRequest(BaseModel):
     visitor_id: str | None = Field(None, max_length=64)   # random id the browser keeps
     utm_source: str | None = Field(None, max_length=100)
     utm_campaign: str | None = Field(None, max_length=150)
+    # The referral code from the link they came through (a creator's), if any.
+    ref: str | None = Field(None, max_length=20)
     # For the Meta server event (the same ids the browser Pixel used).
     event_id: str | None = Field(None, max_length=100)
     fbp: str | None = Field(None, max_length=200)
@@ -198,7 +200,7 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
     except ValueError as bad_link:
         raise HTTPException(status_code=400, detail=str(bad_link))
     row = guest_checkup.start(db, goal, body.visitor_id, guest_checkup.hash_ip(_client_ip(request)),
-                              body.utm_source, body.utm_campaign)
+                              body.utm_source, body.utm_campaign, referral_code=body.ref)
     # Read these now, while the session still holds the row: once the answer
     # starts streaming, the row object can no longer be read or saved.
     checkup_id, token = row.id, row.token

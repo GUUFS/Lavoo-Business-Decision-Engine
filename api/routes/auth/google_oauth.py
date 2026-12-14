@@ -277,7 +277,7 @@ async def google_callback(
                             type=NotificationType.REFERRAL_REGISTERED.value,
                             title=f"New referral! +{referrer_chops} chops",
                             message=f"{user.name} signed up with your referral code. You earned {referrer_chops} chops!",
-                            link="/dashboard/referrals",
+                            link="/l/earnings",
                         )
                     logger.info(
                         f"New user created via Google OAuth with "
