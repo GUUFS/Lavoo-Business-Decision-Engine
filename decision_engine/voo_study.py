@@ -13,7 +13,7 @@ Decision Engine mission by analyzing:
 Results are cached by user + analysis + day + deterministic evidence hash so
 identical snapshots serve immediately from storage while any new Check-up,
 completed step, reflection, streak shift, or overdue change triggers a fresh
-AI-curated study via Grok 4.3 (or NVIDIA NIM fallback).
+AI-curated study via NVIDIA NIM (or Grok fallback).
 """
 
 from collections import Counter
@@ -1161,7 +1161,7 @@ def get_or_generate_voo_study(
 ) -> Dict[str, Any]:
     """
     Retrieve a fresh Voo longitudinal study for (user, analysis, step_day) or
-    generate and persist a new one via Grok 4.3 / NVIDIA fallback when state
+    generate and persist a new one via NVIDIA NIM (or Grok fallback) when state
     changes (different dossier hash) or when force_refresh is requested.
     """
     dossier = build_founder_dossier(
@@ -1215,6 +1215,7 @@ def get_or_generate_voo_study(
         temperature=0.45,
         max_tokens=350,
         use_web_search=False,
+        primary_provider="nvidia",
     )
 
     parsed = _validate_and_clean_study(parse_json_object(raw_content or ""))
