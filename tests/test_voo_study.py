@@ -338,6 +338,7 @@ def test_voo_study_llm_persistence_caching_and_refresh_api():
             assert body1["cached"] is False
             assert "Run #1:" in body1["insight"]
             assert calls[0]["kwargs"].get("use_web_search") is False
+            assert calls[0]["kwargs"].get("primary_provider") == "nvidia"
 
             # 2. Second GET with same overdue bucket serves cached study without invoking LLM again
             res2 = missions_routes.get_mission_voo_insight(
