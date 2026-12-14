@@ -35,6 +35,10 @@ from decision_engine.build_room_weekly_insight import (
     get_cached_weekly_insight,
     get_or_generate_weekly_insight,
 )
+from api.services.buildroom_respect import (
+    compute_most_respected,
+    non_bot_active_user_filters,
+)
 from api.routes.user.missions import _flatten_roadmap_tasks
 from api.cache import get_cached, set_cached, delete_cached
 from api.services.notification_service import NotificationService
@@ -1911,10 +1915,16 @@ def _apply_discussion_visibility_filter(query, current_user: Optional[User]):
     )
 
 
+async def _invalidate_respect_cache():
+    """Clear the cached Build Room Most Respected leaderboard across windows."""
+    await delete_cached("community:most_respected:*")
+
+
 async def _invalidate_feed_caches():
-    """Clear both feed and topic-count caches whenever discussions change."""
+    """Clear feed, topic-count, and Most Respected caches whenever discussions change."""
     await delete_cached("community:discussions:*")
     await delete_cached("community:topic_counts:*")
+    await _invalidate_respect_cache()
 
 
 def _compute_topic_counts(db: Session, current_user: Optional[User]) -> Dict[str, int]:
@@ -3589,6 +3599,7 @@ async def vote_poll(
     db.commit()
     db.expire_all()
     await delete_cached("community:discussions:*")
+    await _invalidate_respect_cache()
 
     d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
     return {
@@ -4280,6 +4291,7 @@ async def like_discussion(
         db.commit()
         await delete_cached("community:discussions:*")
         await delete_cached(f"community:public_post:{discussion_id}")
+        await _invalidate_respect_cache()
         recent_likes_rows = (
             db.query(User.id, User.name, User.username)
             .join(DiscussionLike, DiscussionLike.user_id == User.id)
@@ -4299,6 +4311,7 @@ async def like_discussion(
     db.commit()
     await delete_cached("community:discussions:*")
     await delete_cached(f"community:public_post:{discussion_id}")
+    await _invalidate_respect_cache()
 
     # Notify post owner (skip when liking own post)
     try:
@@ -4422,6 +4435,8 @@ async def spice_discussion(
         logger.warning(f"Spice notification creation failed: {notif_err}")
 
     _log_activity(db, current_user.id, "spiced", d.id, "discussion", d.title)
+    await _invalidate_feed_caches()
+    await delete_cached(f"community:public_post:{d.id}")
     await delete_cached(f"community:discussions:user:{current_user.id}:ch:{d.channel_id}:lim:20:off:0")
     await delete_cached(f"community:discussions:user:{current_user.id}:ch:None:lim:20:off:0")
 
@@ -4501,6 +4516,7 @@ async def reply_to_discussion(
     db.refresh(reply)
     await delete_cached(f"community:public_post:{discussion_id}")
     await delete_cached("community:discussions:*")
+    await _invalidate_respect_cache()
 
     # Notify post owner (skip when replying to own post)
     try:
@@ -4675,7 +4691,7 @@ def gift_chops_to_reply(
 
 
 @router.delete("/discussions/{discussion_id}/replies/{reply_id}")
-def delete_reply(
+async def delete_reply(
     discussion_id: int,
     reply_id: int,
     current_user: User = Depends(get_current_user),
@@ -4691,6 +4707,9 @@ def delete_reply(
         d.reply_count = d.reply_count - 1
     db.delete(r)
     db.commit()
+    await delete_cached(f"community:public_post:{discussion_id}")
+    await delete_cached("community:discussions:*")
+    await _invalidate_respect_cache()
     return {"success": True}
 
 
@@ -4777,16 +4796,7 @@ def unregister_event(
 
 def _non_bot_active_user_filters() -> tuple:
     """Shared SQLAlchemy filter clauses excluding inactive, bot, and Voo accounts."""
-    return (
-        User.is_active == True,
-        (User.is_bot == False) | (User.is_bot.is_(None)),
-        func.lower(func.coalesce(User.username, "")) != "voo",
-        func.lower(func.coalesce(User.username, "")) != "vooangle",
-        func.lower(func.coalesce(User.name, "")) != "voo",
-        func.lower(func.coalesce(User.name, "")) != "voo angle",
-        func.lower(func.coalesce(User.name, "")) != "voo's angle",
-        func.coalesce(User.email, "") != "voo@lavoo.io",
-    )
+    return non_bot_active_user_filters()
 
 
 def _coerce_utc_datetime(val: Any, fallback: Optional[datetime] = None) -> datetime:
@@ -5271,6 +5281,29 @@ def get_leaderboard(
     } for idx, u in enumerate(top_users)]}
 
 
+@router.get("/most-respected")
+async def get_most_respected_members(
+    limit: int = Query(10, ge=1, le=50),
+    window: str = Query("all_time", pattern="^(all_time|30d|7d)$"),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    """Rank active Build Room members by weighted peer engagement on public posts."""
+    cache_key = f"community:most_respected:win:{window}:lim:{limit}"
+    cached = await get_cached(cache_key)
+    if cached is not None:
+        return cached
+
+    data = compute_most_respected(db, limit=limit, window=window)
+    response = {
+        "success": True,
+        "window": window,
+        "data": data,
+    }
+    await set_cached(cache_key, response, ttl_seconds=120)
+    return response
+
+
 # ─── Saved Items ─────────────────────────────────────────────────────────────
 
 @router.get("/saved")
@@ -5361,6 +5394,7 @@ async def save_item(
 
     _log_activity(db, current_user.id, "saved", body.item_id, body.item_type, target_title)
     await delete_cached(f"community:discussions:user:{current_user.id}:*")
+    await _invalidate_respect_cache()
     return {"success": True, "data": {"id": saved.id, "item_id": saved.item_id, "item_type": saved.item_type}}
 
 
@@ -5387,6 +5421,7 @@ async def unsave_item(
 
     db.commit()
     await delete_cached(f"community:discussions:user:{current_user.id}:*")
+    await _invalidate_respect_cache()
     return {"success": True, "message": "Item unsaved"}
 
 
