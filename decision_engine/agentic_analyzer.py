@@ -33,6 +33,7 @@ from dotenv import load_dotenv
 from sqlalchemy.orm import Session
 
 from database.pg_models import AITool
+from decision_engine.result_consistency import currency_rule, fix_currency, sync_tool_names
 from decision_engine.text_cleanup import strip_dashes_deep, strip_step_label
 from decision_engine.recommender_db import (
     _safe_parse_text_list,
@@ -263,6 +264,12 @@ class AgenticAnalyzer:
             # The LLM stages get the prompt plus the extra notes. The safety
             # check and the saved analysis use the user's prompt only.
             stage_query = f"{user_query}\n\n{founder_context}" if founder_context else user_query
+            # The currency rule: if the founder wrote their money in a
+            # currency (e.g. ₦), every LLM stage must write amounts in it
+            # too (see result_consistency.py).
+            currency_note = currency_rule(user_query)
+            if currency_note:
+                stage_query = f"{stage_query}\n\n{currency_note}"
 
             # Pre-flight + Stage 1 at the same time: the safety check and the
             # bottleneck don't depend on each other, so the user doesn't wait
@@ -355,6 +362,36 @@ class AgenticAnalyzer:
                 self._stage4_roadmap_and_motivation(stage_query, action_plans_result), _tools_then_stacks(),
             )
             await _emit(92, "Roadmap complete")
+
+            # 6. Make the result agree with itself and with the founder:
+            #    a) steps and roadmap name the tools that were actually
+            #       recommended (the steps were written before the tools
+            #       were matched, the roadmap at the same time);
+            #    b) amounts are in the founder's currency.
+            #    Plain code, no LLM call (see result_consistency.py).
+            try:
+                tool_changes = sync_tool_names(
+                    {
+                        "action_plans": action_plans_result["action_plans"],
+                        "execution_roadmap": roadmap_result.get("execution_roadmap") or [],
+                    },
+                    getattr(self, "_catalog_name_pattern", None),
+                    user_text=user_query,
+                )
+                if tool_changes:
+                    logger.info(f"Tool names synced with the recommended tools: {tool_changes}")
+                currency_report = {"fixed": [], "mismatches": []}
+                primary_result = fix_currency(primary_result, user_query, currency_report, "primary")
+                secondary_result = fix_currency(secondary_result, user_query, currency_report, "secondary")
+                action_plans_result = fix_currency(action_plans_result, user_query, currency_report, "plans")
+                roadmap_result = fix_currency(roadmap_result, user_query, currency_report, "roadmap")
+                if currency_report["fixed"]:
+                    logger.info(f"Currency put back to the founder's: {currency_report['fixed']}")
+                if currency_report["mismatches"]:
+                    logger.warning(f"Currency mismatches left in the result: {currency_report['mismatches']}")
+            except Exception as consistency_error:
+                # A check must never break the check-up: the result still goes out.
+                logger.warning(f"Result consistency check failed (result unchanged): {consistency_error}")
 
             duration_seconds = (datetime.now() - start_time).total_seconds()
 
@@ -1029,6 +1066,8 @@ OUTPUT FORMAT (JSON only, no markdown, no leading dashes in any text value):
             )
         ]
         catalog_name_pattern = compile_catalog_name_pattern(catalog_names)
+        # Kept for the consistency pass after the roadmap (result_consistency.py).
+        self._catalog_name_pattern = catalog_name_pattern
 
         # Tools the user named directly in their own prompt (not the
         # LLM-generated step text — Stage 3 often paraphrases a named tool
@@ -2244,6 +2283,7 @@ ROADMAP RULES:
 7. Sequence: AUDIT AND DECIDE first → BUILD AND SHIP second → MEASURE AND ADJUST last
 8. No task repeats across phases
 9. FORMATTING: Do NOT start any task with a dash (-), bullet, or em dash. Write plain complete sentences only.
+11. TOOLS: Only name a tool that the action plan steps above already name. Never bring in a different tool.
 
 QUICK WIN — identify the single task from your #1 ranked action plan completable in 90 minutes or less that produces a VISIBLE, TANGIBLE output — something you can screenshot, share, or point to as evidence of progress. Not "research" or "think about." This anchors day 1.
 
