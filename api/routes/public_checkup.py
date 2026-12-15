@@ -8,6 +8,8 @@ Ad checkup addresses (logic in decision_engine/guest_checkup.py).
   GET  /api/public/checkup/{token}  no login: where it is up to (running /
                                     completed / failed) and the teaser
   POST /api/public/checkup/claim    login: become the owner, get the analysis id
+  POST /api/public/checkup/signed-up login: a new account was just made on the
+                                    check-up page (counted on the admin funnel)
   POST /api/public/checkup/failure  no login: the page reports a check-up that
                                     failed in the browser (logged, may alert)
   POST /api/public/checkup/track    no login: the page's Meta Pixel events, sent
@@ -20,6 +22,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
@@ -407,6 +410,37 @@ def claim_checkup(body: ClaimRequest, request: Request, background_tasks: Backgr
         "analysis_id": analysis_id,
         "registration_completed": registration_completed,
     }}
+
+
+class PageSignUpRequest(BaseModel):
+    """Who signed up on the check-up page, and which ad (if any) brought them."""
+    visitor_id: str | None = Field(None, max_length=64)
+    campaign: str | None = Field(None, max_length=150)
+
+
+# How new an account must be to count as "just signed up on the page".
+PAGE_SIGNUP_WINDOW = timedelta(hours=2)
+
+
+@router.post("/signed-up")
+def record_page_signup(body: PageSignUpRequest, current_user=Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """The website calls this right after an account is created on the
+    check-up page (its Sign up tab, by email or Google). Counted once per
+    account on the admin funnel; an old account logging in never counts."""
+    # 1. Only an account made in the last two hours (a login is refused quietly).
+    made = current_user.created_at
+    if made and made.tzinfo is None:
+        made = made.replace(tzinfo=timezone.utc)
+    if not made or datetime.now(timezone.utc) - made > PAGE_SIGNUP_WINDOW:
+        return {"success": True, "recorded": False}
+    # 2. Saved once per account (the event id is built from the account id).
+    recorded = record_event(
+        db, event_id=f"page-signup-{current_user.id}", event_name="CheckupPageSignUp",
+        visitor_id=body.visitor_id, user_id=current_user.id,
+        campaign=body.campaign or current_user.utm_campaign,
+    )
+    return {"success": True, "recorded": recorded}
 
 
 @router.post("/failure")

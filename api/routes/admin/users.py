@@ -178,6 +178,8 @@ def get_acquisition_funnel(
         "analysis_completed": set(),
         "result_viewed": set(),
         "signup_gate_viewed": set(),
+        # Every new account made on the check-up (ad) page, ad click or not.
+        "signed_up_on_checkup_page": set(),
         "registered_from_ad": set(),
     }
 
@@ -219,6 +221,40 @@ def get_acquisition_funnel(
         if row.status in ("completed", "claimed") and row.analysis_id:
             add("analysis_completed", row.utm_campaign, person)
 
+    # Sign-ups on the check-up page, from two places (one count per account):
+    #   a. a check-up claimed by an account made after the check-up started
+    #      (the visitor ran a check-up, then signed up to see all of it);
+    #   b. a CheckupPageSignUp event (the page's own Sign up tab, with or
+    #      without a check-up; sent by the website right after sign-up).
+    page_signups: dict[int, str | None] = {}
+    claimer_ids = {row.claimed_by for row in checkups if row.claimed_by}
+    claimer_created = dict(
+        db.query(User.id, User.created_at).filter(User.id.in_(claimer_ids)).all()
+    ) if claimer_ids else {}
+    for row in checkups:
+        made = claimer_created.get(row.claimed_by)
+        # a. Only a new account counts; an old account logging in to claim does not.
+        if made and row.created_at and made > row.created_at:
+            page_signups.setdefault(row.claimed_by, row.utm_campaign)
+    page_rows = db.query(AcquisitionEvent).filter(
+        AcquisitionEvent.created_at >= since,
+        AcquisitionEvent.event_name == "CheckupPageSignUp",
+        AcquisitionEvent.user_id.isnot(None),
+    ).all()
+    for row in page_rows:
+        # b. The event; a claim already counted for the same account wins.
+        page_signups.setdefault(row.user_id, row.campaign)
+    # Split them by how the account came: a Facebook/Instagram ad click
+    # (fbclid or utm_source=facebook) or any other visit.
+    page_sources = dict(
+        db.query(User.id, User.acquisition_source).filter(User.id.in_(page_signups)).all()
+    ) if page_signups else {}
+    from_ad = 0
+    for user_id, campaign in page_signups.items():
+        add("signed_up_on_checkup_page", campaign, f"user:{user_id}")
+        if page_sources.get(user_id) == "facebook_ad":
+            from_ad += 1
+
     source_counts = dict(
         db.query(User.acquisition_source, func.count(User.id))
         .filter(User.created_at >= since)
@@ -236,6 +272,12 @@ def get_acquisition_funnel(
         "from": since.isoformat(),
         "to": datetime.now(timezone.utc).isoformat(),
         "stages": {name: len(people) for name, people in totals.items()},
+        # The check-up page's sign-ups split: from an ad click / any other visit.
+        "checkup_page_signups": {
+            "total": len(page_signups),
+            "from_ad": from_ad,
+            "other": len(page_signups) - from_ad,
+        },
         "campaigns": campaign_rows,
         "signup_sources": {
             "facebook_ad": int(source_counts.get("facebook_ad", 0)),

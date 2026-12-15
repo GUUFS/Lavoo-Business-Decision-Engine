@@ -600,3 +600,58 @@ def test_the_exception_covers_only_that_check_up(db):
     plain = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
     with pytest.raises(HTTPException):
         subscriber_or_ad_checkup_owner(plain, owner, db)
+
+
+# ── Sign-ups on the check-up (ad) page ──────────────────────────────────────
+
+def _page_funnel(db):
+    """The admin funnel's check-up-page sign-ups for the last day."""
+    from api.routes.admin.users import get_acquisition_funnel
+    result = run_handler(get_acquisition_funnel(days=1, current_user=None, db=db))
+    return result["stages"]["signed_up_on_checkup_page"], result["checkup_page_signups"]
+
+
+def test_a_new_account_that_claims_a_checkup_counts_as_a_page_signup(db):
+    """A direct visit (no ad tag) still counts, labelled 'other'; an ad
+    visit counts as 'from_ad'. An old account logging in to claim does not."""
+    before_stage, before = _page_funnel(db)
+    # 1. An old account (made before the check-up) logs in and claims: not counted.
+    old = make_user(db)
+    row_old, _ = finished_checkup(db, visitor="v-page-old")
+    row_old.created_at = datetime.now(UTC)
+    old.created_at = datetime.now(UTC) - timedelta(days=3)
+    db.commit()
+    guest_checkup.claim(db, row_old.token, old)
+    # 2. A direct visitor signs up after their check-up: counted as 'other'.
+    row_direct, _ = finished_checkup(db, visitor="v-page-direct", created_at=datetime.now(UTC) - timedelta(minutes=5))
+    direct = make_user(db)
+    guest_checkup.claim(db, row_direct.token, direct)
+    # 3. An ad visitor signs up after their check-up: counted as 'from_ad'.
+    row_ad, _ = finished_checkup(db, visitor="v-page-ad", created_at=datetime.now(UTC) - timedelta(minutes=5),
+                                 utm=("facebook", "dec-ad"))
+    ad_user = make_user(db)
+    guest_checkup.claim(db, row_ad.token, ad_user)
+    db.refresh(ad_user)
+    assert ad_user.acquisition_source == "facebook_ad"
+    stage, split = _page_funnel(db)
+    assert stage - before_stage == 2
+    assert split["from_ad"] - before["from_ad"] == 1
+    assert split["other"] - before["other"] == 1
+
+
+def test_the_sign_up_tab_records_a_new_account_once_and_never_a_login(db):
+    """POST /signed-up: a new account counts once; an old account never."""
+    before_stage, before = _page_funnel(db)
+    body = public_checkup.PageSignUpRequest(visitor_id="v-tab", campaign=None)
+    # 1. A brand-new account: recorded, and a repeat is ignored.
+    new = make_user(db)
+    assert public_checkup.record_page_signup(body, current_user=new, db=db)["recorded"] is True
+    assert public_checkup.record_page_signup(body, current_user=new, db=db)["recorded"] is False
+    # 2. An account made days ago (a login): not recorded.
+    old = make_user(db)
+    old.created_at = datetime.now(UTC) - timedelta(days=3)
+    db.commit()
+    assert public_checkup.record_page_signup(body, current_user=old, db=db)["recorded"] is False
+    stage, split = _page_funnel(db)
+    assert stage - before_stage == 1
+    assert split["other"] - before["other"] == 1
