@@ -4,7 +4,6 @@ AI Tool Recommender using PostgreSQL database.
 This replaces the CSV-based recommender with database queries.
 """
 
-import difflib
 import hashlib
 import json
 import logging
@@ -537,9 +536,10 @@ def find_tool_by_name(name: str, db_session: Session) -> Optional[dict]:
     vs. the catalog's "Notion AI", or "Google Sheet" vs. "Google Sheets") —
     without a fallback those resolve to nothing and the caller falls back
     further to an ungrounded stub (no real url/description). Substring
-    containment (either direction) catches brand-vs-product-line mismatches;
-    difflib catches typos/near-misses. Both still only ever return a real
-    catalog row, never a fabricated one.
+    containment (either direction, whole words only) catches brand-vs-
+    product-line mismatches; a same-letters check catches spacing, case and
+    plural differences. Both only ever return a real catalog row, never a
+    fabricated one, and never a different product with a similar name.
     """
     from database.pg_models import AITool
 
@@ -567,28 +567,39 @@ def find_tool_by_name(name: str, db_session: Session) -> Optional[dict]:
             # to appear as a whole word and be long enough that a
             # coincidental match is implausible, mirroring the same 4-char
             # floor compile_catalog_name_pattern already uses for this exact
-            # reason. The other direction (query contained in a longer
-            # catalog name, e.g. "Notion" -> "Notion AI") is left as a plain
-            # substring check — the query here is a full cited/extracted
-            # product name, not an arbitrary short fragment.
+            # reason.
             def _catalog_name_in_query(catalog_name: str) -> bool:
                 if len(catalog_name) < 4:
                     return False
                 return re.search(r'\b' + re.escape(catalog_name.lower()) + r'\b', query_lower) is not None
 
+            # The other direction (the query inside a longer catalog name,
+            # e.g. "Notion" -> "Notion AI") must also be a WHOLE word: a plain
+            # substring check sent "Loom" to "Interloom Technologies".
+            def _query_in_catalog_name(catalog_name: str) -> bool:
+                return re.search(r'\b' + re.escape(query_lower) + r'\b', catalog_name.lower()) is not None
+
             substring_matches = [
                 t for t in all_tools
-                if query_lower in t.name.lower() or _catalog_name_in_query(t.name)
+                if _query_in_catalog_name(t.name) or _catalog_name_in_query(t.name)
             ]
             if substring_matches:
                 best = min(substring_matches, key=lambda t: abs(len(t.name) - len(query)))
                 tool = db_session.query(AITool).get(best.id)
             else:
-                close = difflib.get_close_matches(
-                    query, [t.name for t in all_tools], n=1, cutoff=0.82
-                )
-                if close:
-                    tool = db_session.query(AITool).filter(AITool.name == close[0]).first()
+                # Last try: the same name written differently ("Google Sheet"
+                # vs "Google Sheets", "Mail Chimp" vs "Mailchimp"). Only
+                # spacing, punctuation, case and a plural "s" may differ.
+                # A looser "close spelling" match (difflib) used to turn
+                # "WordPress" into the different product "WorldPress".
+                def _plain(text_in: str) -> str:
+                    letters = re.sub(r"[^a-z0-9]", "", text_in.lower())
+                    return letters[:-1] if letters.endswith("s") else letters
+
+                wanted = _plain(query)
+                same = [t for t in all_tools if _plain(t.name) == wanted]
+                if same:
+                    tool = db_session.query(AITool).get(same[0].id)
 
     if not tool:
         return None
