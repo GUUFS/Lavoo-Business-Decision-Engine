@@ -421,6 +421,37 @@ class ClarityGrade(Base):
     error = Column(Text, nullable=True)
 
 
+class MicromodelPractice(Base):
+    """A practice example for training the micromodel's own model
+    (decision_engine/practice_examples.py).
+
+    The LLM writes a realistic founder prompt (many industries and
+    countries, vague to detailed), the micromodel decides on it (without
+    saving or showing it to anyone), and the LLM grades that decision the
+    same way it grades real check-ups (question_grader.py). Training data
+    only: never copied into a founder's check-up."""
+    __tablename__ = "micromodel_practice"
+
+    id = Column(Integer, primary_key=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    # Which run made it, and what kind of business and prompt it is.
+    batch = Column(String(40), nullable=False, index=True)
+    industry = Column(String(120), nullable=True)
+    country = Column(String(60), nullable=True)
+    detail_level = Column(String(20), nullable=True)  # vague | some_detail | detailed
+    prompt = Column(Text, nullable=False)
+    # What the micromodel did.
+    micromodel_asked = Column(Boolean, nullable=True)
+    micromodel_questions = Column(JSON, nullable=True)
+    # The LLM's grade (same shape as ClarityGrade).
+    should_have_asked = Column(Boolean, nullable=True)
+    question_verdicts = Column(JSON, nullable=True)
+    missing_questions = Column(JSON, nullable=True)
+    agreed = Column(Boolean, nullable=True)
+    model = Column(String(60), nullable=True)
+    error = Column(Text, nullable=True)
+
+
 class MicromodelExamQuestion(Base):
     """One question in the micromodel's weekly exam: a founder's prompt and
     the right answer, written by an admin (should it ask questions, and

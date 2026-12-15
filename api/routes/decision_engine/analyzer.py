@@ -330,6 +330,29 @@ async def run_clarity_teacher_now(
     return {"success": True, "data": result}
 
 
+@router.post("/clarify/practice")
+async def start_micromodel_practice(
+    count: int = 1000,
+    admin=Depends(admin_required),
+):
+    """Admin: the LLM writes `count` practice founder prompts, the micromodel
+    decides on each, and the LLM grades it (training data for the
+    micromodel's own model; decision_engine/practice_examples.py). Runs in
+    the background; about $0.35 per 1,000."""
+    from decision_engine.practice_examples import start_practice
+    return {"success": True, "data": start_practice(count)}
+
+
+@router.get("/clarify/practice")
+def get_micromodel_practice(
+    admin=Depends(admin_required),
+    db: Session = Depends(get_db),
+):
+    """Admin: how the current (or last) practice run is going."""
+    from decision_engine.practice_examples import practice_status
+    return {"success": True, "data": practice_status(db)}
+
+
 @router.get("/clarify/learning")
 def get_clarity_learning(
     days: int = 7,

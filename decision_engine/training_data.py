@@ -14,6 +14,13 @@ format most fine-tuning tools accept (one {"messages": [...]} per line):
              teacher didn't overrule.
   checkups:  a checkup prompt -> the full checkup the LLM wrote
              (bottleneck, constraints, what to stop, plans, roadmap).
+  judging:   a prompt and ONE question -> is it useful, not needed, or
+             already answered in the prompt (and why). From every LLM grade
+             (question_grader.py, practice_examples.py), so the questions
+             the micromodel got WRONG teach too, not only the right ones.
+
+The questions dataset also includes the practice examples
+(practice_examples.py): the LLM's graded, corrected answer for each.
 
 training_summary tells the admin how many examples each has and how far
 each is from a size worth fine-tuning on.
@@ -30,6 +37,12 @@ QUESTIONS_SYSTEM = (
     "enough to analyse. If not, ask the few short questions that would make it clear. Reply with JSON: "
     '{"needs_clarification": true|false, "questions": ["..."]}.'
 )
+JUDGING_SYSTEM = (
+    "You are Lavoo's checkup assistant. Given a founder's business prompt and one clarifying question, "
+    "judge the question: \"useful\" (a real answer would change the advice), \"not_needed\" (it would not), "
+    "or \"already_answered\" (the prompt already says it). Reply with JSON: "
+    '{"verdict": "useful|not_needed|already_answered", "reason": "..."}.'
+)
 CHECKUPS_SYSTEM = (
     "You are Lavoo, a business decision engine. Read a founder's business prompt and reply with JSON: the "
     "primary bottleneck, the secondary constraints, what to stop doing, the strategic priority, the action "
@@ -38,7 +51,7 @@ CHECKUPS_SYSTEM = (
 
 # Rough sizes worth fine-tuning on (rules of thumb for a LoRA fine-tune of
 # a 7-8B open model; more, and more varied, is better).
-TARGETS = {"questions": 1000, "checkups": 2000}
+TARGETS = {"questions": 1000, "checkups": 2000, "judging": 2000}
 
 # Trusted question examples the LLM teacher didn't overrule, newest first,
 # one per distinct prompt. LLM answers a person marked 'wrong' are left out,
@@ -53,6 +66,24 @@ _QUESTIONS_SQL = """
       AND length(trim(submission_text)) > 0
     ORDER BY lower(trim(submission_text)),
              (source IN ('llm_seed', 'llm_teacher')) DESC, created_at DESC
+"""
+
+# Graded practice examples (the LLM's corrected answer for each).
+_PRACTICE_SQL = """
+    SELECT prompt, should_have_asked, question_verdicts, missing_questions
+    FROM micromodel_practice
+    WHERE error IS NULL AND should_have_asked IS NOT NULL AND length(trim(prompt)) > 0
+    ORDER BY id
+"""
+
+# Every graded question: real check-ups (clarity_grades) and practice.
+_GRADES_SQL = """
+    SELECT c.submission_text AS prompt, g.question_verdicts, g.missing_questions
+    FROM clarity_grades g JOIN clarity_corpus c ON c.id = g.corpus_id
+    WHERE g.error IS NULL
+    UNION ALL
+    SELECT prompt, question_verdicts, missing_questions
+    FROM micromodel_practice WHERE error IS NULL
 """
 
 # Finished checkups with a bottleneck and plans.
@@ -94,6 +125,34 @@ def question_examples(db: Session) -> list[str]:
         answer = {"needs_clarification": bool(row["needs_clarification"]) and bool(questions), "questions": questions}
         # 2. As one chat example.
         lines.append(_example(QUESTIONS_SYSTEM, row["submission_text"], answer))
+    # 3. The practice examples: the questions graded useful plus the missing
+    #    ones, or none when the LLM says it shouldn't ask.
+    for row in db.execute(text(_PRACTICE_SQL)).mappings():
+        questions = []
+        if row["should_have_asked"]:
+            questions = [v["question"] for v in row["question_verdicts"] or [] if v.get("verdict") == "useful"]
+            questions += [m["question"] for m in row["missing_questions"] or [] if m.get("question")]
+        answer = {"needs_clarification": bool(questions), "questions": questions[:3]}
+        lines.append(_example(QUESTIONS_SYSTEM, row["prompt"], answer))
+    return lines
+
+
+def judging_examples(db: Session) -> list[str]:
+    """The judging dataset: one line per graded question. The questions the
+    LLM graded not needed or already answered are kept here on purpose: they
+    teach the model what NOT to ask."""
+    lines = []
+    for row in db.execute(text(_GRADES_SQL)).mappings():
+        # 1. Each question the micromodel asked, with its grade.
+        for v in row["question_verdicts"] or []:
+            if v.get("question") and v.get("verdict"):
+                lines.append(_example(JUDGING_SYSTEM, f"Prompt: {row['prompt']}\nQuestion: {v['question']}",
+                                      {"verdict": v["verdict"], "reason": v.get("reason") or ""}))
+        # 2. Each question it missed is a useful one.
+        for m in row["missing_questions"] or []:
+            if m.get("question"):
+                lines.append(_example(JUDGING_SYSTEM, f"Prompt: {row['prompt']}\nQuestion: {m['question']}",
+                                      {"verdict": "useful", "reason": m.get("why") or ""}))
     return lines
 
 
@@ -122,8 +181,10 @@ def export_jsonl(db: Session, dataset: str) -> tuple[str, int]:
         lines = checkup_examples(db)
     elif dataset == "questions":
         lines = question_examples(db)
+    elif dataset == "judging":
+        lines = judging_examples(db)
     else:
-        raise ValueError(f"Unknown dataset {dataset!r}: use 'questions' or 'checkups'")
+        raise ValueError(f"Unknown dataset {dataset!r}: use 'questions', 'checkups' or 'judging'")
     # 2. One example per line.
     return "\n".join(lines) + ("\n" if lines else ""), len(lines)
 
@@ -133,8 +194,10 @@ def training_summary(db: Session) -> dict:
     fine-tuning on."""
     # 1. Count each dataset with the same queries the export uses.
     counts = {
-        "questions": db.execute(text(f"SELECT count(*) FROM ({_QUESTIONS_SQL}) q")).scalar() or 0,
+        "questions": (db.execute(text(f"SELECT count(*) FROM ({_QUESTIONS_SQL}) q")).scalar() or 0)
+                     + (db.execute(text(f"SELECT count(*) FROM ({_PRACTICE_SQL}) p")).scalar() or 0),
         "checkups": db.execute(text(f"SELECT count(*) FROM ({_CHECKUPS_SQL}) c")).scalar() or 0,
+        "judging": len(judging_examples(db)),
     }
     # 2. Progress toward each target.
     return {name: {
