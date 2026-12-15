@@ -199,6 +199,9 @@ async def google_callback(
             # every other lookup in this codebase (see e.g.
             # subscriptions/flutterwave.py's /verify).
             user = db.query(User).filter(User.email == email).first()
+            # True only when this sign-in creates the account (the website
+            # then sends Meta's CompleteRegistration once; never on a login).
+            new_account = user is None
 
             if user:
                 user.avatar_url = picture or user.avatar_url
@@ -318,6 +321,8 @@ async def google_callback(
 
             # Redirect to frontend with token
             redirect_url = f"{FRONTEND_URL}/auth/callback?token={jwt_token}&user_id={user.id}&role={effective_role}"
+            if new_account:
+                redirect_url += "&new_account=1"
 
             logger.info(f"Google OAuth successful for user {email}, redirecting to frontend")
             
