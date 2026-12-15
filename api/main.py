@@ -191,6 +191,8 @@ _origins_base = [
     "https://admin.lavooai.com",
     "https://control.lavoo.io",
     "https://admin.lavoo.io",
+    # The admin panel on Cloudflare, before (and besides) its own domain
+    "https://lavoo-admin.aitugosocial.workers.dev",
 ]
 # Allow additional origins from environment (comma-separated list)
 _extra_origins = os.getenv("ALLOWED_ORIGINS", "")
