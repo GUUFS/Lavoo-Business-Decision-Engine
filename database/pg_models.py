@@ -384,6 +384,43 @@ class ClarityTeacherCall(Base):
     why_checked = Column(String(20), nullable=False, default="unsure", server_default="unsure")
 
 
+class ClarityGrade(Base):
+    """The LLM's grade for the questions the micromodel asked (or didn't ask)
+    in one finished check-up (decision_engine/question_grader.py).
+
+    Every check-up is graded once, in the background, after its diagnosis is
+    saved: should the micromodel have asked at all, was each question useful,
+    not needed, or already answered in the prompt, what important question
+    was missing, and did the founder's answers change the diagnosis.
+    The grade also becomes a corrected example the micromodel copies next
+    time (example_id)."""
+    __tablename__ = "clarity_grades"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # The micromodel's decision that was graded, and the diagnosis it led to.
+    corpus_id = Column(Integer, ForeignKey("clarity_corpus.id", ondelete="CASCADE"), nullable=False, unique=True)
+    analysis_id = Column(Integer, ForeignKey("business_analyses.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    # What the micromodel did, and what the LLM says it should have done.
+    micromodel_asked = Column(Boolean, nullable=True)
+    should_have_asked = Column(Boolean, nullable=True)
+    # [{"question", "verdict": useful|not_needed|already_answered, "reason"}]
+    question_verdicts = Column(JSON, nullable=True)
+    # [{"question", "why"}]: important questions it didn't ask (at most 3)
+    missing_questions = Column(JSON, nullable=True)
+    # Did the founder's answers change the diagnosis? (None: no answers)
+    answers_changed_diagnosis = Column(Boolean, nullable=True)
+    # True when the micromodel got it right: same ask/don't-ask call, every
+    # question useful, nothing important missing.
+    agreed = Column(Boolean, nullable=True)
+    # The corrected example made from this grade (a clarity_corpus row).
+    example_id = Column(Integer, ForeignKey("clarity_corpus.id", ondelete="SET NULL"), nullable=True)
+    note = Column(Text, nullable=True)
+    model = Column(String(60), nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    error = Column(Text, nullable=True)
+
+
 class MicromodelExamQuestion(Base):
     """One question in the micromodel's weekly exam: a founder's prompt and
     the right answer, written by an admin (should it ask questions, and
