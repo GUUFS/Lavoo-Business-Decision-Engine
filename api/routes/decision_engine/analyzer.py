@@ -683,6 +683,9 @@ async def analyze_business_goal(
         # The micromodel's decision for this checkup -> the diagnosis it led to.
         from decision_engine.clarity_engine import link_analysis
         link_analysis(db, clarity_corpus_id, result["data"].get("analysis_id"), user_id)
+        # The LLM grades the micromodel's questions in the background (question_grader.py).
+        from decision_engine.question_grader import schedule_grade
+        schedule_grade(clarity_corpus_id, result["data"].get("analysis_id"))
         return {"success": True, "message": "Analysis completed successfully", "data": result["data"]}
 
     except HTTPException as e:
@@ -1231,6 +1234,9 @@ async def analyze_business_goal_stream(
             # The micromodel's decision for this checkup -> the diagnosis it led to.
             from decision_engine.clarity_engine import link_analysis
             link_analysis(db, clarity_corpus_id, result["data"].get("analysis_id"), user_id)
+            # The LLM grades the micromodel's questions in the background (question_grader.py).
+            from decision_engine.question_grader import schedule_grade
+            schedule_grade(clarity_corpus_id, result["data"].get("analysis_id"))
             await _finish({"type": "result", "data": result["data"]})
         except asyncio.CancelledError:
             # The user left before the analysis finished: don't charge them.
