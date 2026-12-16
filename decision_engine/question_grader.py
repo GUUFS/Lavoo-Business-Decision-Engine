@@ -102,13 +102,16 @@ THE DIAGNOSIS THE CHECK-UP GAVE:
 {diagnosis}
 
 Grade it:
-1. should_have_asked: would a sharp consultant have needed to ask before diagnosing? Ask when the prompt lacks what the business sells, or any concrete number, constraint or thing already tried. A detailed prompt needs no questions.
+1. should_have_asked: the DEFAULT IS FALSE. Every question slows the founder down, so the check-up should go straight to the diagnosis whenever it can.
+   - FALSE when the prompt says what the business sells or does AND what the problem is, with at least one concrete detail (a number, a constraint, or something already tried). Such a prompt can be diagnosed as it is, even if more detail would sharpen the advice.
+   - TRUE only when, without asking, the diagnosis would likely be wrong or generic: the prompt doesn't say what the business sells or does, or the problem is too vague to pick a cause ("sales are low", "help me grow", "I'm stuck").
+   "More detail would help" is NOT a reason to ask; a consultant can always think of more questions.
 2. For EACH of the model's questions: "useful" (a real answer changes the advice), "not_needed" (it would not change the advice), or "already_answered" (the prompt already says it). Copy each question exactly.
-3. missing: up to 3 short questions the model should have asked but didn't (none if it should not have asked). Each answerable in one sentence or a number.
+3. missing: ONLY when should_have_asked is true, the questions the model left out whose answer would change the diagnosis (at most 3, each answerable in one sentence or a number). Usually empty: if the model's questions already cover the key gap, list none. Always empty when should_have_asked is false.
 4. answers_changed_diagnosis: true if the founder's answers clearly shaped the diagnosis, false if not, null if there were no answers.
 
-Return JSON only:
-{{"should_have_asked": true, "questions": [{{"question": "...", "verdict": "useful", "reason": "one short sentence"}}], "missing": [{{"question": "...", "why": "one short sentence"}}], "answers_changed_diagnosis": null, "note": "one sentence on the model's biggest mistake, or 'good call'"}}"""
+Return JSON only (should_have_asked is true or false):
+{{"should_have_asked": false, "questions": [{{"question": "...", "verdict": "useful", "reason": "one short sentence"}}], "missing": [], "answers_changed_diagnosis": null, "note": "one sentence on the model's biggest mistake, or 'good call'"}}"""
 
 
 def parse_grade(raw: str, asked: list[str]) -> dict:
@@ -137,8 +140,12 @@ def parse_grade(raw: str, asked: list[str]) -> dict:
         if q and " ".join(q.lower().split()) not in asked_keys:
             missing.append({"question": q[:300], "why": str(item.get("why") if isinstance(item, dict) else "")[:300]})
     changed = data.get("answers_changed_diagnosis")
+    should_ask = bool(data.get("should_have_asked"))
+    # 4. No questions were needed: nothing can be missing.
+    if not should_ask:
+        missing = []
     return {
-        "should_have_asked": bool(data.get("should_have_asked")),
+        "should_have_asked": should_ask,
         "verdicts": verdicts,
         "missing": missing[:MAX_QUESTIONS],
         "answers_changed_diagnosis": changed if isinstance(changed, bool) else None,
@@ -157,10 +164,15 @@ def corrected_questions(grade: dict) -> list[str]:
 
 
 def micromodel_was_right(asked: bool, grade: dict) -> bool:
-    """Same ask/don't-ask call, every question useful, nothing missing."""
+    """Right when it made the same ask/don't-ask call and every question it
+    asked was useful. A question the grader would have ADDED doesn't make it
+    wrong (the grader can always think of one more); those still go into the
+    corrected example, so the micromodel learns them anyway."""
+    # 1. The ask / don't-ask call.
     if asked != grade["should_have_asked"]:
         return False
-    return all(v["verdict"] == "useful" for v in grade["verdicts"]) and not grade["missing"]
+    # 2. Every question it asked earned its place.
+    return all(v["verdict"] == "useful" for v in grade["verdicts"])
 
 
 async def _ask_llm(db: Session, prompt: str) -> tuple[str, str]:

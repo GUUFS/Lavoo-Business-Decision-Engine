@@ -343,6 +343,18 @@ async def start_micromodel_practice(
     return {"success": True, "data": start_practice(count)}
 
 
+@router.post("/clarify/practice/regrade")
+async def regrade_micromodel_practice(
+    admin=Depends(admin_required),
+):
+    """Admin: grade every saved practice example again with the current
+    grading rules (the prompts and the micromodel's questions stay, the
+    grades are replaced, nothing is deleted). Runs in the background; about
+    $0.15 per 1,000. Progress: GET /clarify/practice (mode "regrade")."""
+    from decision_engine.practice_examples import start_regrade
+    return {"success": True, "data": start_regrade()}
+
+
 @router.get("/clarify/practice")
 def get_micromodel_practice(
     admin=Depends(admin_required),

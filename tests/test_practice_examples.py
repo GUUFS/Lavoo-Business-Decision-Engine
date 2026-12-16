@@ -104,3 +104,37 @@ def test_practice_and_wrong_questions_reach_the_training_files(db):
                 for x in body.splitlines() if "my bakery sales fell" in x]
     assert sorted(verdicts) == ["already_answered", "useful", "useful"]
     assert training_summary(db)["judging"]["examples"] >= 3
+
+
+def test_regrading_replaces_old_grades_and_keeps_every_example(db):
+    """New grading rules: every practice example is graded again. The prompt
+    and the micromodel's questions stay; the grade is replaced; a row whose
+    decision failed before is decided again; nothing is deleted."""
+    # 1. Two old examples: one graded "should ask" by the old rules, one that failed.
+    old = MicromodelPractice(batch="old", detail_level="detailed", prompt="regrade test: my bakery sells 40 cakes a week, down from 80",
+                             micromodel_asked=True, micromodel_questions=["How many cakes do you sell?"],
+                             should_have_asked=True, question_verdicts=[], missing_questions=[{"question": "x"}],
+                             agreed=False, model="old")
+    failed = MicromodelPractice(batch="old", detail_level="vague", prompt="regrade test: sales are slow", error="LLM timeout")
+    db.add_all([old, failed])
+    db.commit()
+    before = db.query(MicromodelPractice).count()
+
+    # 2. The new grade: a detailed prompt needs no questions.
+    async def grade(_db, prompt):
+        should = "sales are slow" in prompt
+        return json.dumps({"should_have_asked": should, "questions": [], "missing": []}), "new-model"
+
+    with patch.object(question_grader, "_ask_llm", grade), \
+         patch("decision_engine.clarity_engine._generate_embedding", return_value=[0.0] * 384):
+        summary = asyncio.run(practice_examples.regrade_practice(db, chunk=1))
+
+    # 3. Same rows, new grades; the failed one now has a decision and a grade.
+    db.refresh(old)
+    db.refresh(failed)
+    assert db.query(MicromodelPractice).count() == before
+    assert old.should_have_asked is False and old.model == "new-model" and old.missing_questions == []
+    assert old.micromodel_questions == ["How many cakes do you sell?"] and old.agreed is False
+    assert failed.error is None and failed.micromodel_asked is not None and failed.should_have_asked is True
+    # 4. The summary shows the grader's ask rate by detail level.
+    assert summary["should_ask_pct_by_detail"]["detailed"] < 100
