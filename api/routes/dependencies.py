@@ -115,25 +115,33 @@ def owns_claimed_ad_checkup(db: Session, user: User, analysis_id) -> bool:
     ).first() is not None
 
 
-# Reading your OWN past results stays open after a subscription ends (each
-# handler returns only the caller's own analyses). Only these GET addresses;
-# running a check-up and every mission action stay paid.
-PAST_RESULTS_READ_ROUTES = {
-    "/api/business/analyses",                  # the list of past check-ups
-    "/api/business/analyses/{analysis_id}",    # one past result
-    "/missions/{analysis_id}",                 # that result's mission progress
-    "/api/missions/{analysis_id}",
+# A user's OWN past check-ups stay usable after a subscription ends: they can
+# read every result and keep doing its Missions (tick off days, write
+# reflections and comments, start or adjust the Missions). Each handler only
+# touches the caller's own analyses. Running a NEW check-up stays paid, and so
+# does anything that calls the LLM again (e.g. refreshing Voo's insight).
+# {address pattern: allowed methods}
+OWN_CHECKUP_ROUTES = {
+    "/api/business/analyses": {"GET"},                                      # list of past check-ups
+    "/api/business/analyses/{analysis_id}": {"GET"},                        # one past result
+    "/api/missions": {"GET"},                                               # all their Missions
+    "/api/missions/active": {"GET"},                                        # Missions in progress
+    "/api/missions/{analysis_id}": {"GET"},                                 # one check-up's Missions
+    "/api/missions/{analysis_id}/activate": {"POST"},                       # start them
+    "/api/missions/{analysis_id}/adjust": {"POST"},                         # change dates / days
+    "/api/missions/{analysis_id}/steps/{step_number}/complete": {"POST"},   # tick a day off (+ reflection)
+    "/api/missions/{analysis_id}/roadmap-comment": {"POST"},                # add a comment / reflection
+    "/api/missions/{analysis_id}/roadmap-comment/{comment_id}": {"DELETE"},  # remove one
 }
 
 
-def reads_own_past_results(request: Request) -> bool:
-    """True for a GET to one of the past-results addresses above."""
-    # 1. Only reading, never running or changing anything.
-    if request.method != "GET":
-        return False
-    # 2. The address pattern FastAPI matched (e.g. /api/business/analyses/{analysis_id}).
+def uses_own_past_checkup(request: Request) -> bool:
+    """True when the request is one of the addresses and methods above."""
+    # 1. The address pattern FastAPI matched (e.g. /api/missions/{analysis_id}).
     route = request.scope.get("route")
-    return getattr(route, "path", None) in PAST_RESULTS_READ_ROUTES
+    allowed = OWN_CHECKUP_ROUTES.get(getattr(route, "path", None))
+    # 2. Only the listed methods for it.
+    return bool(allowed) and request.method in allowed
 
 
 def subscriber_or_ad_checkup_owner(request: Request, current_user: User = Depends(get_current_user),
@@ -143,17 +151,18 @@ def subscriber_or_ad_checkup_owner(request: Request, current_user: User = Depend
 
     The ad promises a free check-up with what to stop doing and daily
     Missions, so a new free account must see its full result
-    (/l/checkup-result/ID) and start its Missions. Everything else in the
-    Decision Engine (new check-ups, history, other analyses) stays paid."""
+    (/l/checkup-result/ID) and start its Missions. A user whose plan ended
+    keeps their own past check-ups and Missions (OWN_CHECKUP_ROUTES). New
+    check-ups and new LLM calls stay paid."""
     # 1. Subscribers, admins and free-trial accounts: as before.
     if has_decision_engine_access(current_user):
         return current_user
     # 2. Their own claimed ad check-up (routes with {analysis_id} in the address).
     if owns_claimed_ad_checkup(db, current_user, request.path_params.get("analysis_id")):
         return current_user
-    # 2b. Their own past results, read-only (a subscription that ended
-    #     doesn't hide what they already paid for).
-    if reads_own_past_results(request):
+    # 2b. Their own past check-ups: read them and keep doing their Missions
+    #     (a subscription that ended doesn't take away what they paid for).
+    if uses_own_past_checkup(request):
         return current_user
     # 3. Otherwise: ask them to upgrade.
     raise HTTPException(
