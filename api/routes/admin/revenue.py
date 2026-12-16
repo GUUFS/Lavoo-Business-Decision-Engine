@@ -915,6 +915,27 @@ def get_platform_balance(
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/flutterwave-settlements")
+def get_flutterwave_settlements(
+    days: int = 365,
+    refresh: bool = False,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Money settled by Flutterwave, matched against our own payment records
+    (subscriptions/flutterwave_settlements.py): what we collected, what
+    Flutterwave paid into the bank (with fees), what is still waiting, and
+    any payment that is on one side only. refresh=true skips the 10-minute copy.
+    """
+    # 1. Admins only; the period is 1 day to 2 years.
+    verify_admin(current_user)
+    days = max(1, min(days, 730))
+    # 2. The report (Flutterwave errors come back inside it, never as a 500).
+    from subscriptions.flutterwave_settlements import settlement_report
+    return settlement_report(db, days=days, use_cache=not refresh)
+
+
 @router.get("/payout-health")
 def get_payout_system_health(
     current_user: User = Depends(get_current_user),
