@@ -115,6 +115,27 @@ def owns_claimed_ad_checkup(db: Session, user: User, analysis_id) -> bool:
     ).first() is not None
 
 
+# Reading your OWN past results stays open after a subscription ends (each
+# handler returns only the caller's own analyses). Only these GET addresses;
+# running a check-up and every mission action stay paid.
+PAST_RESULTS_READ_ROUTES = {
+    "/api/business/analyses",                  # the list of past check-ups
+    "/api/business/analyses/{analysis_id}",    # one past result
+    "/missions/{analysis_id}",                 # that result's mission progress
+    "/api/missions/{analysis_id}",
+}
+
+
+def reads_own_past_results(request: Request) -> bool:
+    """True for a GET to one of the past-results addresses above."""
+    # 1. Only reading, never running or changing anything.
+    if request.method != "GET":
+        return False
+    # 2. The address pattern FastAPI matched (e.g. /api/business/analyses/{analysis_id}).
+    route = request.scope.get("route")
+    return getattr(route, "path", None) in PAST_RESULTS_READ_ROUTES
+
+
 def subscriber_or_ad_checkup_owner(request: Request, current_user: User = Depends(get_current_user),
                                    db: Session = Depends(get_db)) -> User:
     """Like subscriber_required, with one exception: anyone may open, and run
@@ -129,6 +150,10 @@ def subscriber_or_ad_checkup_owner(request: Request, current_user: User = Depend
         return current_user
     # 2. Their own claimed ad check-up (routes with {analysis_id} in the address).
     if owns_claimed_ad_checkup(db, current_user, request.path_params.get("analysis_id")):
+        return current_user
+    # 2b. Their own past results, read-only (a subscription that ended
+    #     doesn't hide what they already paid for).
+    if reads_own_past_results(request):
         return current_user
     # 3. Otherwise: ask them to upgrade.
     raise HTTPException(
