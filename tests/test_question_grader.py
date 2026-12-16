@@ -65,6 +65,35 @@ def test_corrected_questions_drop_unneeded_and_add_missing():
     assert corrected_questions({**g, "should_have_asked": False}) == []
 
 
+def test_a_question_the_grader_would_add_does_not_make_it_wrong():
+    """Right call and every question useful = right, even if the grader would
+    have added one (it can always think of one more). Those still go into the
+    corrected example."""
+    g = {"should_have_asked": True, "missing": [{"question": "When did sales drop?"}],
+         "verdicts": [{"question": "What do you sell?", "verdict": "useful"}]}
+    assert micromodel_was_right(True, g) is True
+    assert corrected_questions(g) == ["What do you sell?", "When did sales drop?"]
+    # The wrong call is still wrong, and so is a question that wasn't needed.
+    assert micromodel_was_right(False, g) is False
+    not_needed = {**g, "verdicts": [{"question": "What is your name?", "verdict": "not_needed"}]}
+    assert micromodel_was_right(True, not_needed) is False
+
+
+def test_nothing_is_missing_when_no_questions_were_needed():
+    raw = json.dumps({"should_have_asked": False, "questions": [],
+                      "missing": [{"question": "What is your budget?", "why": "nice to know"}]})
+    assert parse_grade(raw, [])["missing"] == []
+
+
+def test_the_grading_prompt_defaults_to_not_asking():
+    """The rules say a prompt with the business, the problem and one concrete
+    detail needs no questions, and 'more detail would help' is no reason."""
+    prompt = question_grader.build_prompt("My bakery in Lagos sells 40 cakes a week, down from 80.", [], [], None, "x")
+    assert "DEFAULT IS FALSE" in prompt
+    assert '"More detail would help" is NOT a reason to ask' in prompt
+    assert '"should_have_asked": true,' not in prompt
+
+
 # ---------------------------------------------------------------- grading a check-up
 
 def test_a_wrong_skip_is_graded_and_becomes_a_corrected_example(db):
