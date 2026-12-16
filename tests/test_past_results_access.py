@@ -1,7 +1,8 @@
 """
-Tests: after a subscription ends, a user can still READ their own past
-check-up results, but cannot run a new check-up or act on Missions
-(api/routes/dependencies.py, reads_own_past_results).
+Tests: after a subscription ends, a user can still read their own past
+check-up results and keep doing their Missions (tick off days, reflections,
+comments), but cannot run a new check-up or call the LLM again
+(api/routes/dependencies.py, OWN_CHECKUP_ROUTES).
 
 The real routes are used (mounted as api/main.py mounts them), so a change
 to an address that would silently lock results again is caught here.
@@ -53,14 +54,21 @@ def expired_user(db):
     return user
 
 
-@pytest.mark.parametrize("path", [
-    "/api/business/analyses",
-    "/api/business/analyses/{analysis_id}",
-    "/api/missions/{analysis_id}",
+@pytest.mark.parametrize("path,method", [
+    ("/api/business/analyses", "GET"),
+    ("/api/business/analyses/{analysis_id}", "GET"),
+    ("/api/missions", "GET"),
+    ("/api/missions/active", "GET"),
+    ("/api/missions/{analysis_id}", "GET"),
+    ("/api/missions/{analysis_id}/activate", "POST"),
+    ("/api/missions/{analysis_id}/adjust", "POST"),
+    ("/api/missions/{analysis_id}/steps/{step_number}/complete", "POST"),
+    ("/api/missions/{analysis_id}/roadmap-comment", "POST"),
+    ("/api/missions/{analysis_id}/roadmap-comment/{comment_id}", "DELETE"),
 ])
-def test_an_expired_user_can_still_read_past_results(db, path):
+def test_an_expired_user_can_still_use_past_checkups(db, path, method):
     user = expired_user(db)
-    assert subscriber_or_ad_checkup_owner(_request(path), user, db) is user
+    assert subscriber_or_ad_checkup_owner(_request(path, method), user, db) is user
 
 
 @pytest.mark.parametrize("path,method", [
@@ -68,12 +76,10 @@ def test_an_expired_user_can_still_read_past_results(db, path):
     ("/api/business/analyze/stream", "POST"),                            # run a check-up (streamed)
     ("/api/business/clarify", "POST"),                                   # start a check-up
     ("/api/business/checkups/allowance", "GET"),                         # check-ups left (would mislead)
-    ("/api/business/analyses/{analysis_id}", "DELETE"),                  # not a read
-    ("/api/missions/{analysis_id}/activate", "POST"),                    # start Missions
-    ("/api/missions/{analysis_id}/steps/{step_number}/complete", "POST"),  # do a Mission
-    ("/api/missions/active", "GET"),                                     # live Missions, not a past result
+    ("/api/business/analyses/{analysis_id}", "DELETE"),                  # not part of using it
+    ("/api/missions/{analysis_id}/voo-insight/refresh", "POST"),         # calls the LLM again
 ])
-def test_an_expired_user_cannot_run_or_change_anything(db, path, method):
+def test_an_expired_user_cannot_run_a_new_checkup(db, path, method):
     user = expired_user(db)
     with pytest.raises(HTTPException) as refused:
         subscriber_or_ad_checkup_owner(_request(path, method), user, db)
