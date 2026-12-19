@@ -1927,9 +1927,9 @@ def run_heavy_schema_migrations():
         for stmt in index_statements:
             try:
                 db2.execute(text(stmt))
+                db2.commit()
             except Exception:
-                pass
-        db2.commit()
+                db2.rollback()
 
         # Seed default curated builder insights if table is empty or missing regions
         try:
@@ -2173,6 +2173,23 @@ async def startup_event():
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS idx_voo_studies_lookup ON voo_mission_studies(user_id, analysis_id, step_day, updated_at DESC)"))
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS idx_voo_studies_hash ON voo_mission_studies(evidence_hash)"))
                 _sync_db.commit()
+                for _ddl in (
+                    "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS direct_answer TEXT",
+                    "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS obvious_answer TEXT",
+                    "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS warnings JSON",
+                    "ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight TEXT",
+                    "ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_line TEXT",
+                    "ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_type VARCHAR(40)",
+                    "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS lesson TEXT",
+                    "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS cta VARCHAR(60)",
+                    "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS based_on JSON",
+                ):
+                    try:
+                        _sync_db.execute(text(_ddl))
+                        _sync_db.commit()
+                    except Exception as _col_err:
+                        _sync_db.rollback()
+                        logger.warning(f"Voo v2 column migration note: {_col_err}")
                 logger.info("✓ Schema columns ensured (background)")
             except Exception as _e:
                 logger.warning(f"Schema column migration warning (non-fatal): {_e}")

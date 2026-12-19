@@ -4,6 +4,7 @@ Community Feature — Channels, Discussions, Events, Leaderboard, Saved Items
 import asyncio
 import logging
 import re
+import threading
 from typing import Optional, List, Dict, Tuple, Any, Sequence
 from datetime import datetime, timezone, timedelta
 import json
@@ -14,7 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload, selectinload
 from sqlalchemy.orm.attributes import flag_modified
-from sqlalchemy import func, or_, String
+from sqlalchemy import func, or_, String, text, inspect as sa_inspect
 
 from database.pg_connections import get_db, SessionLocal
 from database.pg_models import (
@@ -542,11 +543,11 @@ def _log_voo_call(
             validation_result=validation_result,
             retry_count=retry_count
         )
-        db.add(call_log)
-        db.commit()
+        with db.begin_nested():
+            db.add(call_log)
+            db.flush()
     except Exception as e:
         logger.warning(f"[voo-bot] Failed to record VooCallLog: {e}")
-        db.rollback()
 
 
 _DISTRESS_HINT_RE = re.compile(
@@ -601,20 +602,20 @@ def _classify_post_intent(
         },
     )
 
-    for _attempt in range(2):
-        raw, _model = _call_voo_llm(
-            system_prompt=sys_prompt,
-            user_prompt=user_msg,
-            mode="question_check",
-            temperature=0.0,
-            max_tokens=60,
-            use_web_search=False,
-        )
-        parsed = _parse_json_response(raw or "")
-        if isinstance(parsed, dict) and isinstance(parsed.get("asks"), bool) and isinstance(parsed.get("distress"), bool):
-            distress = bool(parsed["distress"] or explicit_distress)
-            asks = bool(parsed["asks"] or is_voo_tagged or p_lower in ("questions", "question", "poll", "polls"))
-            return {"asks": asks, "distress": distress, "source": "llm"}
+    raw, _model = _call_voo_llm(
+        system_prompt=sys_prompt,
+        user_prompt=user_msg,
+        mode="question_check",
+        temperature=0.0,
+        max_tokens=60,
+        use_web_search=False,
+        timeout_seconds=8.0,
+    )
+    parsed = _parse_json_response(raw or "")
+    if isinstance(parsed, dict) and isinstance(parsed.get("asks"), bool) and isinstance(parsed.get("distress"), bool):
+        distress = bool(parsed["distress"] or explicit_distress)
+        asks = bool(parsed["asks"] or is_voo_tagged or p_lower in ("questions", "question", "poll", "polls"))
+        return {"asks": asks, "distress": distress, "source": "llm"}
 
     return _fallback()
 
@@ -1095,18 +1096,99 @@ def _notify_team_of_distress(db: Session, d: CommunityDiscussion, author_handle:
         logger.warning(f"[voo-bot] Failed to alert team of distress post {d.id}: {e}")
 
 
-async def _process_single_voo_reply(discussion_id: int, db: Session, voo_user: Optional[User] = None) -> bool:
+_VOO_INFLIGHT_LOCK = threading.Lock()
+_VOO_INFLIGHT_POSTS: set[int] = set()
+_VOO_FAILURE_COUNTS: Dict[int, int] = {}
+_VOO_ANGLE_LOG_SCHEMA_CHECKED = False
+
+
+def _is_sqlite_session(db: Optional[Session]) -> bool:
+    try:
+        bind = db.get_bind() if db is not None else None
+        return bool(bind is not None and bind.dialect.name == "sqlite")
+    except Exception:
+        return False
+
+
+def _ensure_voo_angle_log_columns(db: Session) -> None:
+    """Idempotently verify new `voo_angle_log` columns on Postgres before INSERT."""
+    global _VOO_ANGLE_LOG_SCHEMA_CHECKED
+    if _VOO_ANGLE_LOG_SCHEMA_CHECKED or _is_sqlite_session(db):
+        _VOO_ANGLE_LOG_SCHEMA_CHECKED = True
+        return
+    try:
+        bind = db.get_bind()
+        cols = {c["name"] for c in sa_inspect(bind).get_columns("voo_angle_log")}
+        needed = {
+            "direct_answer": "TEXT",
+            "obvious_answer": "TEXT",
+            "warnings": "JSON",
+        }
+        missing = [(col, col_type) for col, col_type in needed.items() if col not in cols]
+        for col, col_type in missing:
+            with db.begin_nested():
+                db.execute(text(f"ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS {col} {col_type}"))
+        if missing:
+            db.commit()
+        _VOO_ANGLE_LOG_SCHEMA_CHECKED = True
+    except Exception as exc:
+        logger.warning(f"[voo-bot] Could not verify voo_angle_log columns cleanly: {exc}")
+
+
+def _mark_stale_scheduled_skipped(db: Session, discussion_id: int, reason: str) -> None:
+    """Prevent permanently wedged `scheduled` discussions after repeated crashes or timeouts."""
+    try:
+        with _VOO_INFLIGHT_LOCK:
+            fail_count = _VOO_FAILURE_COUNTS.get(discussion_id, 0) + 1
+            _VOO_FAILURE_COUNTS[discussion_id] = fail_count
+        d_stale = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
+        if not d_stale or d_stale.voo_status != "scheduled":
+            return
+        now_utc = datetime.now(timezone.utc)
+        ref_ts = d_stale.voo_scheduled_for or d_stale.created_at
+        if ref_ts and ref_ts.tzinfo is None:
+            ref_ts = ref_ts.replace(tzinfo=timezone.utc)
+        stale_by_age = bool(ref_ts and (now_utc - ref_ts) >= timedelta(minutes=10))
+        if fail_count >= 3 or stale_by_age:
+            d_stale.voo_status = "skipped"
+            d_stale.voo_scheduled_for = None
+            db.commit()
+            with _VOO_INFLIGHT_LOCK:
+                _VOO_FAILURE_COUNTS.pop(discussion_id, None)
+            logger.warning(
+                f"[voo-bot] Marked stuck discussion {discussion_id} as skipped "
+                f"(failures={fail_count}, stale_by_age={stale_by_age}, reason={reason})"
+            )
+    except Exception as exc:
+        logger.warning(f"[voo-bot] Failed marking stale discussion {discussion_id} skipped: {exc}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
+def _process_single_voo_reply_sync(discussion_id: int, db: Session, voo_user: Optional[User] = None) -> bool:
     """
-    Processes Voo's Angle for a single discussion.
+    Synchronous core for Voo's Angle on a single discussion.
     Runs LLM Question + Distress classifier, bypasses plan/daily caps for distress (`care`),
     retrieves topic-matched resolved context + per-author/global memory, generates Voo's Angle
-    with retry/failover, logs to VooAngleLog (excluding `care`), and purges caches.
+    with retry/failover, and safely records VooAngleLog without risking reply rollback.
     """
+    with _VOO_INFLIGHT_LOCK:
+        if discussion_id in _VOO_INFLIGHT_POSTS:
+            return False
+        _VOO_INFLIGHT_POSTS.add(discussion_id)
+
     try:
+        _ensure_voo_angle_log_columns(db)
         d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
         if not d:
             return False
         if d.is_resolved:
+            if d.voo_status == "scheduled":
+                d.voo_status = "skipped"
+                d.voo_scheduled_for = None
+                db.commit()
             return False
 
         if not voo_user:
@@ -1339,27 +1421,35 @@ async def _process_single_voo_reply(discussion_id: int, db: Session, voo_user: O
             d.ai_takeaways = None
         else:
             opening_snippet = _extract_opening(angle_body)
-            log_entry = VooAngleLog(
-                post_id=d.id,
-                prompt_version=ANGLE_PROMPT_VERSION,
-                question_type=angle_data.get("question_type", "decision"),
-                opening=opening_snippet,
-                test=test_line,
-                angle=angle_body,
-                angle_type=angle_type,
-                reasoning=angle_data.get("reasoning", ""),
-                direct_answer=angle_data.get("direct_answer", ""),
-                obvious_answer=angle_data.get("obvious_answer", ""),
-                warnings=angle_data.get("_warnings") or None,
-                model=used_model,
-            )
-            db.add(log_entry)
+            try:
+                log_entry = VooAngleLog(
+                    post_id=d.id,
+                    prompt_version=ANGLE_PROMPT_VERSION,
+                    question_type=angle_data.get("question_type", "decision"),
+                    opening=opening_snippet,
+                    test=test_line,
+                    angle=angle_body,
+                    angle_type=angle_type,
+                    reasoning=angle_data.get("reasoning", ""),
+                    direct_answer=angle_data.get("direct_answer", ""),
+                    obvious_answer=angle_data.get("obvious_answer", ""),
+                    warnings=angle_data.get("_warnings") or None,
+                    model=used_model,
+                )
+                with db.begin_nested():
+                    db.add(log_entry)
+                    db.flush()
+            except Exception as log_err:
+                logger.warning(f"[voo-bot] VooAngleLog write skipped for discussion {d.id}: {log_err}")
 
         d.reply_count = (d.reply_count or 0) + 1
         d.voo_status = "completed"
         d.voo_reply_id = voo_reply.id
         db.commit()
         db.refresh(voo_reply)
+
+        with _VOO_INFLIGHT_LOCK:
+            _VOO_FAILURE_COUNTS.pop(d.id, None)
 
         if d.user_id:
             try:
@@ -1374,15 +1464,75 @@ async def _process_single_voo_reply(discussion_id: int, db: Session, voo_user: O
             except Exception as ne:
                 logger.warning(f"[voo-bot] Notification creation failed: {ne}")
 
-        await delete_cached("community:discussions:*")
-        await delete_cached(f"community:public_post:{d.id}")
         logger.info(f"[voo-bot] Successfully posted Voo Angle on discussion {d.id} (care={is_care_reply})")
         return True
 
     except Exception as e:
         logger.error(f"[voo-bot] Failed processing discussion {discussion_id}: {e}", exc_info=True)
-        db.rollback()
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        _mark_stale_scheduled_skipped(db, discussion_id, reason=str(e))
         return False
+    finally:
+        with _VOO_INFLIGHT_LOCK:
+            _VOO_INFLIGHT_POSTS.discard(discussion_id)
+
+
+def _process_single_voo_reply_with_fresh_session(discussion_id: int) -> bool:
+    """Thread-safe worker entrypoint opening its own DB session for async offloading."""
+    with SessionLocal() as thread_db:
+        return _process_single_voo_reply_sync(discussion_id=discussion_id, db=thread_db)
+
+
+async def _process_single_voo_reply(discussion_id: int, db: Session, voo_user: Optional[User] = None) -> bool:
+    """
+    Processes Voo's Angle for a single discussion without blocking the FastAPI event loop.
+    Runs inline on in-memory SQLite tests, and offloads to a worker thread on Postgres.
+    """
+    if _is_sqlite_session(db):
+        posted = _process_single_voo_reply_sync(discussion_id=discussion_id, db=db, voo_user=voo_user)
+    else:
+        posted = await asyncio.to_thread(_process_single_voo_reply_with_fresh_session, discussion_id)
+
+    if posted:
+        await delete_cached("community:discussions:*")
+        await delete_cached(f"community:public_post:{discussion_id}")
+    else:
+        await delete_cached(f"community:public_post:{discussion_id}")
+    return posted
+
+
+def _voo_background_screen_sync(discussion_id: int) -> bool:
+    """Synchronous background screening executed in worker thread."""
+    with SessionLocal() as db:
+        d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
+        if not d or d.is_resolved or d.voo_status in ("completed", "scheduled", "skipped"):
+            return False
+        voo_user = ensure_voo_bot_user(db)
+        is_tagged = (voo_user.id in (d.tagged_user_ids or [])) or bool(
+            re.search(r"@voo\b", f"{d.title} {d.content}", re.IGNORECASE)
+        )
+        intent = _classify_post_intent(
+            post_type=d.post_type or "",
+            title=d.title or "",
+            content=d.content or "",
+            is_voo_tagged=is_tagged,
+        )
+        if not intent.get("distress") and not intent.get("asks"):
+            return False
+        author_user = db.query(User).filter_by(id=d.user_id).first()
+        if not author_user:
+            return False
+        is_eligible, _ = check_voo_angle_eligibility(
+            author_user, db, voo_user=voo_user, allow_distress=bool(intent.get("distress"))
+        )
+        if not is_eligible:
+            return False
+        d.voo_status = "scheduled"
+        db.commit()
+        return _process_single_voo_reply_sync(discussion_id=d.id, db=db, voo_user=voo_user)
 
 
 async def _async_voo_background_screen(discussion_id: int):
@@ -1393,33 +1543,10 @@ async def _async_voo_background_screen(discussion_id: int):
     2) Subtle phrasing asked a real question without '?' or standard prefixes -> upgrades to `scheduled` & answers if eligible.
     """
     try:
-        with SessionLocal() as db:
-            d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
-            if not d or d.is_resolved or d.voo_status in ("completed", "scheduled", "skipped"):
-                return
-            voo_user = ensure_voo_bot_user(db)
-            is_tagged = (voo_user.id in (d.tagged_user_ids or [])) or bool(
-                re.search(r"@voo\b", f"{d.title} {d.content}", re.IGNORECASE)
-            )
-            intent = _classify_post_intent(
-                post_type=d.post_type or "",
-                title=d.title or "",
-                content=d.content or "",
-                is_voo_tagged=is_tagged,
-            )
-            if not intent.get("distress") and not intent.get("asks"):
-                return
-            author_user = db.query(User).filter_by(id=d.user_id).first()
-            if not author_user:
-                return
-            is_eligible, _ = check_voo_angle_eligibility(
-                author_user, db, voo_user=voo_user, allow_distress=bool(intent.get("distress"))
-            )
-            if not is_eligible:
-                return
-            d.voo_status = "scheduled"
-            db.commit()
-            await _process_single_voo_reply(discussion_id=d.id, db=db, voo_user=voo_user)
+        posted = await asyncio.to_thread(_voo_background_screen_sync, discussion_id)
+        if posted:
+            await delete_cached("community:discussions:*")
+            await delete_cached(f"community:public_post:{discussion_id}")
     except Exception as e:
         logger.warning(f"[voo-bot] Background screen failed for discussion {discussion_id}: {e}")
 
@@ -1427,8 +1554,7 @@ async def _async_voo_background_screen(discussion_id: int):
 async def cron_process_pending_voo_replies(db: Session):
     """
     Checks for discussions where voo_status == 'scheduled' AND voo_scheduled_for <= now.
-    Generates intelligent Voo's Angle with deep reasoning, memory avoidance, and validation,
-    posting the response as Voo and logging to voo_angle_log.
+    Generates Voo's Angle off the asyncio event loop so slow LLM responses never stall API routes.
     """
     now = datetime.now(timezone.utc)
     eligible = db.query(CommunityDiscussion).filter(
@@ -1442,54 +1568,66 @@ async def cron_process_pending_voo_replies(db: Session):
 
     logger.info(f"[voo-bot] Found {len(eligible)} discussions eligible for Voo answer in cron loop")
     voo_user = ensure_voo_bot_user(db)
+    is_sqlite = _is_sqlite_session(db)
 
     for d in eligible:
         try:
-            await _process_single_voo_reply(discussion_id=d.id, db=db, voo_user=voo_user)
+            if is_sqlite:
+                await _process_single_voo_reply(discussion_id=d.id, db=db, voo_user=voo_user)
+            else:
+                posted = await asyncio.to_thread(_process_single_voo_reply_with_fresh_session, d.id)
+                if posted:
+                    await delete_cached("community:discussions:*")
+                await delete_cached(f"community:public_post:{d.id}")
         except Exception as e:
             logger.error(f"[voo-bot] Failed processing discussion {d.id} in cron: {e}", exc_info=True)
             db.rollback()
 
 
+def _fast_voo_angle_worker_sync(discussion_id: int) -> bool:
+    with SessionLocal() as db:
+        d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
+        if not d or d.voo_status != "scheduled":
+            return False
+        if d.is_resolved:
+            d.voo_status = "skipped"
+            d.voo_scheduled_for = None
+            db.commit()
+            return False
+        voo_user = ensure_voo_bot_user(db)
+        return _process_single_voo_reply_sync(discussion_id=discussion_id, db=db, voo_user=voo_user)
+
+
 async def _async_fast_voo_angle_worker(discussion_id: int, delay_seconds: int = 5):
     """
     Fast-track async worker to answer questions or tagged posts within ~1 minute.
-    Waits delay_seconds (~5s), then generates and posts Voo's Angle.
+    Waits delay_seconds (~5s), then generates and posts Voo's Angle off the event loop.
     """
     try:
         if delay_seconds > 0:
             await asyncio.sleep(delay_seconds)
-        with SessionLocal() as db:
-            d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
-            if not d or d.voo_status != "scheduled":
-                return
-            if d.is_resolved:
-                return
-            voo_user = ensure_voo_bot_user(db)
-            await _process_single_voo_reply(discussion_id=discussion_id, db=db, voo_user=voo_user)
+        posted = await asyncio.to_thread(_fast_voo_angle_worker_sync, discussion_id)
+        if posted:
+            await delete_cached("community:discussions:*")
+        await delete_cached(f"community:public_post:{discussion_id}")
     except Exception as e:
         logger.error(f"[voo-bot] Fast-track worker failed for discussion {discussion_id}: {e}", exc_info=True)
 
 
-async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, replier_user_id: int):
+def _process_voo_followup_sync(discussion_id: int, trigger_reply_id: int, replier_user_id: int) -> bool:
     """
-    Background worker for Voo Follow-up mode.
-    Debounces rapid replies from the same member, verifies caps and entitlements,
-    gathers the conversation history and hierarchical comment lineage, and generates/posts Voo's follow-up.
+    Synchronous core for Voo Follow-up mode executed inside a worker thread.
+    Returns True if a Voo reply was committed and caches should be purged.
     """
-    import asyncio
-    # Wait 3 seconds for snappy debounce
-    await asyncio.sleep(3)
-
     db: Session = SessionLocal()
     try:
         voo_user = ensure_voo_bot_user(db)
         if replier_user_id == voo_user.id:
-            return
+            return False
 
         d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
         if not d:
-            return
+            return False
 
         # Fetch Voo's Angle log for this discussion if it exists
         angle_log = db.query(VooAngleLog).filter_by(post_id=discussion_id).order_by(VooAngleLog.created_at.desc()).first()
@@ -1498,7 +1636,7 @@ async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, 
 
         replier_user = db.query(User).filter_by(id=replier_user_id).first()
         if not replier_user:
-            return
+            return False
 
         # Sync user subscription to ensure latest status
         try:
@@ -1509,7 +1647,7 @@ async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, 
 
         trigger_reply = db.query(DiscussionReply).filter_by(id=trigger_reply_id).first()
         if not trigger_reply:
-            return
+            return False
 
         replier_handle = (
             replier_user.username if replier_user and replier_user.username
@@ -1557,9 +1695,7 @@ async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, 
             ))
             d.reply_count = (d.reply_count or 0) + 1
             db.commit()
-            await delete_cached(f"community:public_post:{discussion_id}")
-            await delete_cached("community:discussions:*")
-            return
+            return True
 
         user_thread_count = db.query(VooFollowupLog).filter(
             VooFollowupLog.post_id == discussion_id,
@@ -1607,9 +1743,8 @@ async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, 
                 ))
                 d.reply_count = (d.reply_count or 0) + 1
                 db.commit()
-                await delete_cached(f"community:public_post:{discussion_id}")
-                await delete_cached("community:discussions:*")
-            return
+                return True
+            return False
 
         # Debounce join for rapid consecutive replies in the same branch within 2 minutes
         last_voo_reply = db.query(DiscussionReply).filter(
@@ -1727,11 +1862,11 @@ async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, 
 
         if not followup_data or not followup_data.get("respond"):
             logger.info(f"[voo-followup] Follow-up skipped or declined to respond for discussion {discussion_id}")
-            return
+            return False
 
         reply_body = (followup_data.get("answer") or followup_data.get("reply") or "").strip()
         if not reply_body:
-            return
+            return False
 
         fresh_replier = db.query(User).filter_by(id=replier_user_id).first()
         fresh_handle = (fresh_replier.username if fresh_replier and fresh_replier.username else (fresh_replier.name if fresh_replier and fresh_replier.name else "builder")).strip().lstrip("@")
@@ -1753,18 +1888,23 @@ async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, 
         if is_care:
             _notify_team_of_distress(db, d, fresh_handle, label="reply")
 
-        log_entry = VooFollowupLog(
-            post_id=discussion_id,
-            parent_message_id=trigger_reply_id,
-            replier_user_id=replier_user_id,
-            prompt_version=FOLLOWUP_PROMPT_VERSION,
-            reply_type=logged_reply_type,
-            changes_original=bool(followup_data.get("changes_original", False)),
-            reply=reply_body,
-            reasoning=followup_data.get("reasoning", ""),
-            model=used_model
-        )
-        db.add(log_entry)
+        try:
+            log_entry = VooFollowupLog(
+                post_id=discussion_id,
+                parent_message_id=trigger_reply_id,
+                replier_user_id=replier_user_id,
+                prompt_version=FOLLOWUP_PROMPT_VERSION,
+                reply_type=logged_reply_type,
+                changes_original=bool(followup_data.get("changes_original", False)),
+                reply=reply_body,
+                reasoning=followup_data.get("reasoning", ""),
+                model=used_model
+            )
+            with db.begin_nested():
+                db.add(log_entry)
+                db.flush()
+        except Exception as log_err:
+            logger.warning(f"[voo-followup] VooFollowupLog write skipped for discussion {discussion_id}: {log_err}")
 
         d.reply_count = (d.reply_count or 0) + 1
         db.commit()
@@ -1778,15 +1918,27 @@ async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, 
         except Exception as ne:
             logger.warning(f"[voo-followup] Notification failed: {ne}")
 
-        await delete_cached(f"community:public_post:{discussion_id}")
-        await delete_cached("community:discussions:*")
         logger.info(f"[voo-followup] Successfully posted Voo follow-up for discussion {discussion_id}")
+        return True
 
     except Exception as e:
         logger.error(f"[voo-followup] Failed processing follow-up for discussion {discussion_id}: {e}", exc_info=True)
         db.rollback()
+        return False
     finally:
         db.close()
+
+
+async def _process_voo_followup_task(discussion_id: int, trigger_reply_id: int, replier_user_id: int):
+    """
+    Background worker for Voo Follow-up mode.
+    Debounces rapid replies then executes follow-up generation off the FastAPI event loop.
+    """
+    await asyncio.sleep(3)
+    posted = await asyncio.to_thread(_process_voo_followup_sync, discussion_id, trigger_reply_id, replier_user_id)
+    if posted:
+        await delete_cached(f"community:public_post:{discussion_id}")
+        await delete_cached("community:discussions:*")
 
 
 def angle_log_reply_id_fallback(d: CommunityDiscussion) -> Optional[int]:
