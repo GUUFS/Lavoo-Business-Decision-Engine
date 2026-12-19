@@ -80,6 +80,7 @@ HARD RULES
 - ANTI-REPETITION RULE: `prior_insights_already_shown` lists insights ALREADY displayed on this founder's other analyses. NEVER repeat the same opening formula, cross-business enumeration (e.g. "You jump from X to Y to Z..."), or "closed only N steps total" scold if a prior insight already used that angle. Give THIS mission a genuinely distinct insight.
 - RESPECT CHRONOLOGY: Check `chronology.earlier_analyses` vs `chronology.later_analyses`. Never claim an older analysis was a new pivot away from a check-up that was created AFTER it. If newer check-ups were created after this unfinished mission, call that out cleanly.
 - SPOTLIGHT WHAT DIFFERS HERE: Notice if this mission actually progressed deeper than others (`is_deepest_progress`), shares a concrete operational trap with one sibling mission (`related_analyses`), or already contains direct market reflection (`reflections_this_mission`). Connect Sentence 1's cross-analysis pattern straight into today's `active_step_text` in Sentence 2.
+- DO NOT REPEAT DAY-0 CHECK-UP INSIGHT: If `checkup_voo_insight` is present on `current_mission`, build forward from execution progress and sibling patterns instead of repeating that opening diagnosis.
 - HONEST NUMBERS ONLY: Cite ONLY real numbers from their dossier (never invent percentages or fake benchmarks like "cuts completion by 20%").
 - PLAIN ENGLISH & CLEAN PUNCTUATION: Warm underneath, direct on top. Zero buzzwords ("unlock", "game-changer", "leverage", "at the end of the day"). Zero em dashes and zero en dashes; use commas, parentheses, colons, or periods.
 
@@ -564,6 +565,8 @@ def build_founder_dossier(
                 "hours_overdue": round(resolved_hours, 1),
                 "mission_activated": bool(mission_config.get("activated_at")),
                 "opening_note": (mission_config.get("opening_note") or "")[:200],
+                "checkup_voo_insight": (getattr(analysis, "voo_insight", None) or "")[:400] or None,
+                "checkup_voo_insight_line": (getattr(analysis, "voo_insight_line", None) or "")[:200] or None,
                 "steps": steps_data,
             }
 
@@ -847,6 +850,8 @@ def _format_user_prompt(dossier: Dict[str, Any]) -> str:
             "is_overdue": focus.get("is_overdue"),
             "hours_overdue": focus.get("hours_overdue"),
             "opening_note": focus.get("opening_note"),
+            "checkup_voo_insight": focus.get("checkup_voo_insight"),
+            "checkup_voo_insight_line": focus.get("checkup_voo_insight_line"),
             "reflections_this_mission": current_history.get("reflections", []) if current_history else [],
             "roadmap_notes_this_mission": current_history.get("roadmap_notes", []) if current_history else [],
         },
