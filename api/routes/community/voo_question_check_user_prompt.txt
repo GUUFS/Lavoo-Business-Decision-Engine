@@ -1,0 +1,4 @@
+<post>
+Title: {post_title}
+Content: {post_content}
+</post>

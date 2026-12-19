@@ -11,10 +11,11 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import os
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy import inspect, or_
 from sqlalchemy.orm import Session
@@ -26,16 +27,31 @@ from database.pg_models import (
     CommunityDiscussion,
     DiscussionReply,
     User,
+    VooAngleLog,
+)
+from decision_engine.voo_checks import (
+    CheckResult,
+    POST_TYPES as WEEKLY_POST_TYPES,
+    check_weekly_insight as _voo_check_weekly_insight,
+    extract_new_amounts,
+    render_template_single_pass,
+    sanitize_user_tags,
 )
 from decision_engine.voo_llm import call_voo_llm, clean_dashes, parse_json_object
 
 logger = logging.getLogger(__name__)
 
 LOW_VOLUME_THRESHOLD = 5
+QUIET_WEEK_THRESHOLD = 10
 _WEEKLY_INSIGHT_CACHE: Dict[str, Any] = {"week_key": None, "data": None, "expires_at": 0.0}
 _INFLIGHT_WEEKS: set = set()
 _INFLIGHT_LOCK = threading.Lock()
 _OFF_TOPIC_COL_CACHE: Dict[int, bool] = {}
+
+_WEEKLY_SENSITIVE_RE = re.compile(
+    r"\b(?:suicid\w*|kill myself|no reason to go on|hurt myself|self[- ]harm|terminal illness|bankrupt|evict\w*)\b",
+    re.IGNORECASE,
+)
 
 TOPIC_ALIASES: Dict[str, str] = {
     "reflection": "reflections",
@@ -76,15 +92,49 @@ ALLOWED_CTA_TOPICS: Tuple[str, ...] = (
     "poll",
 )
 
+CTA_TO_TOPIC: Dict[str, str] = {
+    "Shared win": "shared-wins",
+    "Reflection": "reflections",
+    "What worked": "what-worked",
+    "Question": "questions",
+    "Tool recommendation": "tool-recommendations",
+    "Collaboration": "collaboration-offers",
+    "Resource": "resources",
+    "Poll": "poll",
+}
+
+CTA_BUTTON_LABELS: Dict[str, str] = {
+    "Shared win": "Share a win",
+    "Reflection": "Add a reflection",
+    "What worked": "Share what worked",
+    "Question": "Ask the room",
+    "Tool recommendation": "Recommend a tool",
+    "Collaboration": "Post a collab",
+    "Resource": "Share a resource",
+    "Poll": "Start a poll",
+}
+
 CTA_DEFAULT_LABELS: Dict[str, str] = {
-    "reflections": "Add Reflection",
-    "questions": "Ask the Room",
-    "what-worked": "Share What Worked",
-    "tool-recommendations": "Recommend a Tool",
-    "collaboration-offers": "Post a Collab",
-    "shared-wins": "Share a Win",
-    "resources": "Share a Resource",
-    "poll": "Start a Poll",
+    "reflections": "Add a reflection",
+    "questions": "Ask the room",
+    "what-worked": "Share what worked",
+    "tool-recommendations": "Recommend a tool",
+    "collaboration-offers": "Post a collab",
+    "shared-wins": "Share a win",
+    "resources": "Share a resource",
+    "poll": "Start a poll",
+}
+
+_TOPIC_DISPLAY_NAMES: Dict[str, str] = {
+    "shared-wins": "Shared win",
+    "reflections": "Reflection",
+    "what-worked": "What worked",
+    "questions": "Question",
+    "tool-recommendations": "Tool recommendation",
+    "collaboration-offers": "Collaboration",
+    "resources": "Resource",
+    "poll": "Poll",
+    "general": "General",
 }
 
 BUILD_ROOM_WEEKLY_SYSTEM_PROMPT = """IDENTITY
@@ -139,12 +189,46 @@ def invalidate_weekly_insight_cache() -> None:
     _WEEKLY_INSIGHT_CACHE["expires_at"] = 0.0
 
 
+_COMMUNITY_DIR = os.path.normpath(
+    os.path.join(os.path.dirname(__file__), "..", "api", "routes", "community")
+)
+
+
+def _load_weekly_prompts() -> Tuple[str, str]:
+    """Compose static `voo_core + voo_weekly_insight_system_prompt` and user template."""
+    core_path = os.path.join(_COMMUNITY_DIR, "voo_core.txt")
+    sys_path = os.path.join(_COMMUNITY_DIR, "voo_weekly_insight_system_prompt.txt")
+    usr_path = os.path.join(_COMMUNITY_DIR, "voo_weekly_insight_user_prompt.txt")
+    parts: List[str] = []
+    for p in (core_path, sys_path):
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                txt = f.read().strip()
+                if txt:
+                    parts.append(txt)
+    sys_prompt = "\n\n".join(parts) if parts else BUILD_ROOM_WEEKLY_SYSTEM_PROMPT
+    usr_tpl = ""
+    if os.path.exists(usr_path):
+        with open(usr_path, "r", encoding="utf-8") as f:
+            usr_tpl = f.read()
+    return sys_prompt, usr_tpl
+
+
 def ensure_weekly_insight_table(db: Session) -> None:
-    """Safely ensure build_room_weekly_insights exists without breaking active transactions."""
+    """Safely ensure build_room_weekly_insights and new additive columns exist."""
     try:
         bind = db.get_bind()
         if bind is not None:
             BuildRoomWeeklyInsight.__table__.create(bind=bind, checkfirst=True)
+            cols = {c["name"] for c in inspect(bind).get_columns("build_room_weekly_insights")}
+            from sqlalchemy import text as sql_text
+            for col_name, col_type in (("lesson", "TEXT"), ("cta", "VARCHAR(60)"), ("based_on", "JSON")):
+                if col_name not in cols:
+                    try:
+                        db.execute(sql_text(f"ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS {col_name} {col_type}"))
+                        db.commit()
+                    except Exception:
+                        db.rollback()
     except Exception as exc:
         logger.debug("[WeeklyInsight] ensure table skipped: %s", exc)
 
@@ -243,16 +327,23 @@ def _summarize_posts_window(rows: List[Tuple[CommunityDiscussion, Optional[str],
             questions_stats["total_replies"] += replies
 
         eng_score = replies * 3 + likes * 2 + spices * 3 + chops
+        raw_words = re.sub(r"@[A-Za-z0-9_]+", "a member", disc.content or "").split()
+        excerpt_80w = clean_dashes(" ".join(raw_words[:80]))
         snippet = clean_dashes(" ".join((disc.content or "").split()))[:160]
         scored_discussions.append(
             (
                 eng_score,
                 {
+                    "id": f"p{disc.id}",
+                    "post_id": disc.id,
                     "topic": topic,
-                    "title": clean_dashes((disc.title or "").strip())[:100],
+                    "post_type_label": _TOPIC_DISPLAY_NAMES.get(topic, "General"),
+                    "title": clean_dashes((disc.title or "").strip())[:120],
                     "snippet": snippet,
+                    "content_80w": excerpt_80w,
                     "replies": replies,
                     "likes": likes,
+                    "cooked": likes,
                     "spices": spices,
                     "chops_gifted": chops,
                     "has_verified_checkup": has_verified,
@@ -298,7 +389,7 @@ def _summarize_posts_window(rows: List[Tuple[CommunityDiscussion, Optional[str],
             if questions_stats["count"]
             else 0.0,
         },
-        "top_discussions": [item[1] for item in scored_discussions[:8]],
+        "top_discussions": [item[1] for item in scored_discussions[:12]],
     }
 
 
@@ -306,7 +397,7 @@ def _fetch_public_discussions_since(
     db: Session,
     cutoff: datetime,
     now: datetime,
-) -> List[Tuple[CommunityDiscussion, Optional[str], Optional[str], Optional[bool], Optional[str]]]:
+) -> Tuple[List[Tuple[CommunityDiscussion, Optional[str], Optional[str], Optional[bool], Optional[str]]], List[str]]:
     query = (
         db.query(
             CommunityDiscussion,
@@ -314,6 +405,7 @@ def _fetch_public_discussions_since(
             CommunityChannel.name,
             User.is_bot,
             User.username,
+            User.name,
         )
         .outerjoin(CommunityChannel, CommunityDiscussion.channel_id == CommunityChannel.id)
         .outerjoin(User, CommunityDiscussion.user_id == User.id)
@@ -324,16 +416,33 @@ def _fetch_public_discussions_since(
         )
     )
     if _has_off_topic_column(db):
-        query = query.filter(or_(CommunityDiscussion.off_topic == False, CommunityDiscussion.off_topic.is_(None)))
+        query = query.filter(or_(CommunityDiscussion.off_topic.is_(None), CommunityDiscussion.off_topic != True))
+
+    care_post_ids: set = set()
+    try:
+        bind = db.get_bind()
+        if bind is not None and inspect(bind).has_table("voo_angle_log"):
+            care_rows = db.query(VooAngleLog.post_id).filter(VooAngleLog.angle_type == "care").all()
+            care_post_ids = {r[0] for r in care_rows if r[0]}
+    except Exception:
+        care_post_ids = set()
 
     rows = query.order_by(CommunityDiscussion.created_at.desc()).all()
     filtered = []
-    for row in rows:
-        disc, _slug, _name, is_bot, username = row
+    member_names: set = set()
+    for disc, slug, name, is_bot, username, full_name in rows:
         if is_bot or (username or "").strip().lower() == "voo":
             continue
-        filtered.append(row)
-    return filtered
+        if disc.id in care_post_ids or _WEEKLY_SENSITIVE_RE.search(f"{disc.title or ''} {disc.content or ''}"):
+            continue
+        if username:
+            member_names.add(username.strip().lstrip("@"))
+        if full_name:
+            for token in full_name.strip().split():
+                if len(token) >= 3:
+                    member_names.add(token)
+        filtered.append((disc, slug, name, is_bot, username))
+    return filtered, sorted(member_names)
 
 
 def build_weekly_buildroom_snapshot(db: Session, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -344,7 +453,7 @@ def build_weekly_buildroom_snapshot(db: Session, now: Optional[datetime] = None)
     utc_now = _as_utc(now) or datetime.now(timezone.utc)
     week_key = current_iso_week_key(utc_now)
 
-    rows_30d = _fetch_public_discussions_since(db, utc_now - timedelta(days=30), utc_now)
+    rows_30d, member_names = _fetch_public_discussions_since(db, utc_now - timedelta(days=30), utc_now)
 
     def _in_range(start_days_ago: float, end_days_ago: float = 0.0) -> list:
         start_dt = utc_now - timedelta(days=start_days_ago)
@@ -405,13 +514,13 @@ def build_weekly_buildroom_snapshot(db: Session, now: Optional[datetime] = None)
         if title:
             bottleneck_counts[title[:80]] += 1
 
-    # Recent previous weekly insights for anti-repetition
+    # Recent previous weekly insights for anti-repetition (up to 8)
     ensure_weekly_insight_table(db)
     prior_rows = (
         db.query(BuildRoomWeeklyInsight)
         .filter(BuildRoomWeeklyInsight.week_key != week_key, BuildRoomWeeklyInsight.is_active == True)
         .order_by(BuildRoomWeeklyInsight.created_at.desc(), BuildRoomWeeklyInsight.id.desc())
-        .limit(6)
+        .limit(8)
         .all()
     )
     previous_weekly_insights = [
@@ -424,11 +533,14 @@ def build_weekly_buildroom_snapshot(db: Session, now: Optional[datetime] = None)
         for pr in prior_rows
     ]
 
+    quiet_week = bool((active_summary["total_posts"] + human_replies_count) < QUIET_WEEK_THRESHOLD)
+
     return {
         "week_key": week_key,
         "generated_at_utc": utc_now.isoformat(),
         "window_days": active_window_days,
         "low_volume_7d": low_volume_7d,
+        "quiet_week": quiet_week,
         "window_7d": summary_7d,
         "previous_7d": {
             "total_posts": summary_prev_7d["total_posts"],
@@ -443,6 +555,7 @@ def build_weekly_buildroom_snapshot(db: Session, now: Optional[datetime] = None)
             ],
         },
         "previous_weekly_insights": previous_weekly_insights,
+        "forbidden_names": member_names,
     }
 
 
@@ -452,7 +565,7 @@ def _single_paragraph(text: str) -> str:
 
 def _match_highlight_verbatim(insight_text: str, candidate_highlight: str) -> Optional[str]:
     clean_hl = _single_paragraph(candidate_highlight).strip(" \"'`.,:;!")
-    if not clean_hl or len(clean_hl) > 80:
+    if not clean_hl or len(clean_hl) > 120:
         return None
     if clean_hl in insight_text:
         return clean_hl
@@ -462,29 +575,122 @@ def _match_highlight_verbatim(insight_text: str, candidate_highlight: str) -> Op
     return None
 
 
-def _validate_weekly_insight(parsed: Optional[dict]) -> Optional[Dict[str, Any]]:
+def _snapshot_allowed_ids_and_numbers(snapshot: Dict[str, Any]) -> Tuple[List[str], str]:
+    """Build deterministic `<week_numbers>` text and exact allowlist for `based_on` citation checking."""
+    active = snapshot.get("active_window", {})
+    w7 = snapshot.get("window_7d", {})
+    p7 = snapshot.get("previous_7d", {})
+    q = active.get("questions_stats", {})
+    ver = active.get("verified_checkup_posts", {})
+    unl = active.get("unlinked_posts", {})
+
+    metrics: List[Tuple[str, Any]] = [
+        ("posts_7d", w7.get("total_posts", 0)),
+        ("posts_prev_7d", p7.get("total_posts", 0)),
+        ("active_posts_total", active.get("total_posts", 0)),
+        ("human_replies_total", active.get("human_replies_count", 0)),
+        ("unique_human_repliers", active.get("unique_human_repliers", 0)),
+        ("questions_count", q.get("count", 0)),
+        ("questions_resolved", q.get("resolved", 0)),
+        ("questions_unanswered", q.get("unanswered", 0)),
+        ("verified_checkup_posts_count", ver.get("count", 0)),
+        ("unlinked_posts_count", unl.get("count", 0)),
+    ]
+    for idx, b in enumerate(active.get("trending_bottlenecks") or [], start=1):
+        title = str(b.get("title") or "").strip()
+        cnt = b.get("count", 0)
+        if title:
+            metrics.append((f"trending_bottleneck_{idx}", f"{title} ({cnt} check-ups)"))
+
+    lines = [f"{k}: {v}" for k, v in metrics]
+    allowed_ids = [k for k, _ in metrics]
+    for post in active.get("top_discussions") or []:
+        pid = str(post.get("id") or "").strip()
+        if pid:
+            allowed_ids.append(pid)
+    return allowed_ids, "\n".join(lines)
+
+
+def _validate_weekly_insight(
+    parsed: Optional[dict],
+    *,
+    input_text: str = "",
+    allowed_ids: Sequence[str] = (),
+    forbidden_names: Sequence[str] = (),
+) -> Tuple[Optional[Dict[str, Any]], CheckResult]:
+    """Validate either v2 `{skip, text, lesson, cta, based_on}` or legacy `{insight, highlight_phrase, ...}`."""
     if not isinstance(parsed, dict):
-        return None
-    insight = _single_paragraph(str(parsed.get("insight") or ""))
-    word_count = len(insight.split())
-    if word_count < 12 or word_count > 65:
-        return None
+        return None, CheckResult(must=["Return a valid JSON object."])
 
-    cta_topic = _normalize_cta_topic(parsed.get("cta_topic"))
-    raw_label = _single_paragraph(str(parsed.get("cta_label") or ""))
-    cta_label = raw_label[:36] if 3 <= len(raw_label) <= 36 else CTA_DEFAULT_LABELS[cta_topic]
-    highlight = _match_highlight_verbatim(insight, str(parsed.get("highlight_phrase") or ""))
-    angle = re.sub(r"[^a-z0-9_]+", "_", str(parsed.get("angle") or "").lower()).strip("_")[:60] or "weekly_pulse"
-    stat_note = _single_paragraph(str(parsed.get("supporting_stat_note") or ""))[:300]
+    # Legacy test/mock compatibility path when caller/mock returns `insight` instead of `text`
+    if "insight" in parsed and "text" not in parsed:
+        insight = _single_paragraph(str(parsed.get("insight") or ""))
+        word_count = len(insight.split())
+        if word_count < 12 or word_count > 65:
+            return None, CheckResult(must=["insight word count must be 12 to 65 words."])
+        if input_text and extract_new_amounts(insight, input_text):
+            return None, CheckResult(must=["Use only real numbers from the snapshot."])
+        cta_topic = _normalize_cta_topic(parsed.get("cta_topic"))
+        raw_label = _single_paragraph(str(parsed.get("cta_label") or ""))
+        cta_label = raw_label[:36] if 3 <= len(raw_label) <= 36 else CTA_DEFAULT_LABELS[cta_topic]
+        highlight = _match_highlight_verbatim(insight, str(parsed.get("highlight_phrase") or ""))
+        angle = re.sub(r"[^a-z0-9_]+", "_", str(parsed.get("angle") or "").lower()).strip("_")[:60] or "weekly_pulse"
+        stat_note = _single_paragraph(str(parsed.get("supporting_stat_note") or ""))[:300]
+        return (
+            {
+                "skip": False,
+                "insight_text": insight,
+                "lesson": None,
+                "highlight_phrase": highlight,
+                "angle": angle,
+                "cta": _TOPIC_DISPLAY_NAMES.get(cta_topic, "Reflection"),
+                "cta_label": cta_label,
+                "cta_topic": cta_topic,
+                "based_on": [],
+                "supporting_stat_note": stat_note,
+            },
+            CheckResult(),
+        )
 
-    return {
-        "insight_text": insight,
-        "highlight_phrase": highlight,
-        "angle": angle,
-        "cta_label": cta_label,
-        "cta_topic": cta_topic,
-        "supporting_stat_note": stat_note,
-    }
+    res = _voo_check_weekly_insight(
+        parsed,
+        input_text=input_text,
+        allowed_ids=allowed_ids,
+        forbidden_names=forbidden_names,
+    )
+    if not res.ok:
+        # Soft problems can still be returned after retry; hard fails cannot.
+        if res.hard_failed or not res.cleaned:
+            return None, res
+
+    c = res.cleaned
+    if c.get("skip"):
+        return {"skip": True}, res
+
+    text = c["text"]
+    lesson = c["lesson"]
+    cta = c["cta"]
+    cta_topic = CTA_TO_TOPIC.get(cta, "reflections")
+    cta_label = CTA_BUTTON_LABELS.get(cta, CTA_DEFAULT_LABELS[cta_topic])
+    full_text = f"{text} {lesson}".strip() if lesson else text
+    based_on = list(c.get("based_on") or [])
+    angle_slug = re.sub(r"[^a-z0-9_]+", "_", cta_topic).strip("_")[:60] or "weekly_lesson"
+
+    return (
+        {
+            "skip": False,
+            "insight_text": full_text,
+            "lesson": lesson,
+            "highlight_phrase": lesson or None,
+            "angle": angle_slug,
+            "cta": cta,
+            "cta_label": cta_label,
+            "cta_topic": cta_topic,
+            "based_on": based_on,
+            "supporting_stat_note": f"based_on: {', '.join(based_on)}"[:300],
+        },
+        res,
+    )
 
 
 def build_weekly_insight_fallback(snapshot: Dict[str, Any]) -> Dict[str, Any]:
@@ -613,10 +819,13 @@ def _format_weekly_response(
     return {
         "week_key": record_or_dict.week_key,
         "insight_text": record_or_dict.insight_text,
+        "lesson": getattr(record_or_dict, "lesson", None),
         "highlight_phrase": record_or_dict.highlight_phrase,
         "angle": record_or_dict.angle,
+        "cta": getattr(record_or_dict, "cta", None),
         "cta_label": record_or_dict.cta_label,
         "cta_topic": record_or_dict.cta_topic,
+        "based_on": getattr(record_or_dict, "based_on", None),
         "model_used": record_or_dict.model_used,
         "source": record_or_dict.source,
         "window_days": record_or_dict.window_days,
@@ -627,11 +836,55 @@ def _format_weekly_response(
     }
 
 
-def _format_weekly_user_prompt(snapshot: Dict[str, Any]) -> str:
-    return (
+def _format_weekly_user_prompt(
+    snapshot: Dict[str, Any],
+    *,
+    retry_note: str = "",
+) -> Tuple[str, List[str]]:
+    _, usr_tpl = _load_weekly_prompts()
+    allowed_ids, week_numbers_str = _snapshot_allowed_ids_and_numbers(snapshot)
+    active = snapshot.get("active_window", {})
+    post_lines: List[str] = []
+    for p in (active.get("top_discussions") or [])[:12]:
+        pid = p.get("id") or f"p{p.get('post_id', '')}"
+        ptype = p.get("post_type_label") or "General"
+        title = p.get("title") or ""
+        body = p.get("content_80w") or p.get("snippet") or ""
+        replies = p.get("replies", 0)
+        cooked = p.get("cooked", p.get("likes", 0))
+        post_lines.append(
+            f"{pid} | Type: {ptype} | Title: {title} | Content: {body} | Replies: {replies} | Cooked: {cooked}"
+        )
+    top_posts_str = "\n".join(post_lines) if post_lines else "None"
+
+    past_lines = [
+        f"- {pi.get('week_key')}: {pi.get('insight')}"
+        for pi in (snapshot.get("previous_weekly_insights") or [])
+        if pi.get("insight")
+    ]
+    past_str = "\n".join(past_lines) if past_lines else "None"
+
+    if usr_tpl:
+        user_prompt = render_template_single_pass(
+            usr_tpl,
+            {
+                "week_label": f"{snapshot.get('week_key', '')} ({snapshot.get('window_days', 7)}d window)",
+                "quiet_week": "true" if snapshot.get("quiet_week") else "false",
+                "week_numbers": week_numbers_str or "None",
+                "top_posts": top_posts_str,
+                "past_weekly_insights": past_str,
+                "retry_note": retry_note,
+            },
+        )
+        return user_prompt, allowed_ids
+
+    fallback_prompt = (
         "Synthesize THIS WEEK'S INSIGHT for The Build Room sidebar from this verified snapshot:\n\n"
-        + json.dumps(snapshot, ensure_ascii=False, indent=2)
+        + json.dumps({k: v for k, v in snapshot.items() if k != "forbidden_names"}, ensure_ascii=False, indent=2)
     )
+    if retry_note:
+        fallback_prompt += f"\n\n{retry_note}"
+    return fallback_prompt, allowed_ids
 
 
 def _schedule_weekly_insight_background(background_tasks: Any, week_key: str) -> None:
@@ -745,24 +998,91 @@ def get_or_generate_weekly_insight(
         )
 
     snapshot = build_weekly_buildroom_snapshot(db)
-    user_prompt = _format_weekly_user_prompt(snapshot)
+    system_prompt, _ = _load_weekly_prompts()
+    forbidden_names = snapshot.get("forbidden_names") or []
 
-    raw_content, model_used = call_voo_llm(
-        system_prompt=BUILD_ROOM_WEEKLY_SYSTEM_PROMPT,
-        user_prompt=user_prompt,
-        mode="buildroom_weekly_insight",
-        temperature=0.35,
-        max_tokens=900,
-        use_web_search=False,
-        primary_provider="nvidia",
-    )
+    parsed: Optional[Dict[str, Any]] = None
+    model_used: Optional[str] = None
+    source = "fallback"
+    retry_note = ""
+    last_soft_parsed: Optional[Tuple[Dict[str, Any], Optional[str]]] = None
 
-    parsed = _validate_weekly_insight(parse_json_object(raw_content or ""))
-    if parsed and model_used:
-        source = "nvidia" if "grok" not in model_used.lower() else "grok"
-    else:
+    has_posts = bool((snapshot.get("active_window") or {}).get("total_posts", 0) > 0)
+    if has_posts:
+        attempts_plan = [
+            ("nvidia_primary", "nvidia"),
+            ("nvidia_retry", "nvidia"),
+            ("grok_backup", "grok"),
+        ]
+        for idx, (stage_name, provider) in enumerate(attempts_plan, start=1):
+            user_prompt, allowed_ids = _format_weekly_user_prompt(snapshot, retry_note=retry_note)
+            raw_content, mdl = call_voo_llm(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                mode="buildroom_weekly_insight",
+                temperature=0.35 if idx == 1 else 0.2,
+                max_tokens=1100,
+                use_web_search=False,
+                primary_provider=provider,
+            )
+            if not raw_content:
+                retry_note = "Your previous try returned nothing. Return ONLY valid JSON."
+                continue
+
+            raw_obj = parse_json_object(raw_content or "")
+            candidate, check_res = _validate_weekly_insight(
+                raw_obj,
+                input_text=user_prompt,
+                allowed_ids=allowed_ids,
+                forbidden_names=forbidden_names,
+            )
+            if candidate is not None and candidate.get("skip"):
+                parsed = {"skip": True}
+                model_used = mdl
+                break
+            if candidate is not None and check_res.ok and mdl:
+                parsed = candidate
+                model_used = mdl
+                source = "nvidia" if "grok" not in mdl.lower() else "grok"
+                break
+            if candidate is not None and not check_res.hard_failed and mdl:
+                last_soft_parsed = (candidate, mdl)
+                if idx >= 2:
+                    parsed, model_used = last_soft_parsed
+                    source = "nvidia" if "grok" not in model_used.lower() else "grok"
+                    break
+
+            logger.warning("[WeeklyInsight] %s check failed: %s", stage_name, check_res.summary_reason())
+            retry_note = check_res.format_retry_note()
+
+        if parsed is None and last_soft_parsed is not None:
+            parsed, model_used = last_soft_parsed
+            source = "nvidia" if "grok" not in (model_used or "").lower() else "grok"
+
+    if parsed and parsed.get("skip"):
+        prior_active = (
+            db.query(BuildRoomWeeklyInsight)
+            .filter(BuildRoomWeeklyInsight.is_active == True, BuildRoomWeeklyInsight.week_key != target_week)
+            .order_by(BuildRoomWeeklyInsight.created_at.desc(), BuildRoomWeeklyInsight.id.desc())
+            .first()
+        )
+        if prior_active is not None:
+            return _format_weekly_response(prior_active, cached=True, refreshing=False, stale_week=True)
+        parsed = build_weekly_insight_fallback(snapshot)
+        source = "fallback"
+        model_used = None
+
+    if not parsed:
         if existing is not None and existing.source in ("nvidia", "grok"):
             return _format_weekly_response(existing, cached=True, refreshing=False, stale_week=False)
+        prior_active = (
+            db.query(BuildRoomWeeklyInsight)
+            .filter(BuildRoomWeeklyInsight.is_active == True)
+            .order_by(BuildRoomWeeklyInsight.created_at.desc(), BuildRoomWeeklyInsight.id.desc())
+            .first()
+        )
+        if prior_active is not None and prior_active.week_key != target_week:
+            return _format_weekly_response(prior_active, cached=True, refreshing=False, stale_week=True)
         parsed = build_weekly_insight_fallback(snapshot)
         source = "fallback"
         model_used = None
@@ -770,16 +1090,20 @@ def get_or_generate_weekly_insight(
     stored_snapshot = {
         "window_days": snapshot["window_days"],
         "low_volume_7d": snapshot["low_volume_7d"],
+        "quiet_week": snapshot.get("quiet_week", False),
         "window_7d_posts": snapshot["window_7d"]["total_posts"],
         "active_window": snapshot["active_window"],
     }
 
     if existing is not None:
         existing.insight_text = parsed["insight_text"]
+        existing.lesson = parsed.get("lesson")
         existing.highlight_phrase = parsed["highlight_phrase"]
         existing.angle = parsed["angle"]
+        existing.cta = parsed.get("cta")
         existing.cta_label = parsed["cta_label"]
         existing.cta_topic = parsed["cta_topic"]
+        existing.based_on = parsed.get("based_on")
         existing.supporting_stat_note = parsed["supporting_stat_note"]
         existing.evidence_snapshot = stored_snapshot
         existing.model_used = model_used
@@ -791,10 +1115,13 @@ def get_or_generate_weekly_insight(
         record = BuildRoomWeeklyInsight(
             week_key=target_week,
             insight_text=parsed["insight_text"],
+            lesson=parsed.get("lesson"),
             highlight_phrase=parsed["highlight_phrase"],
             angle=parsed["angle"],
+            cta=parsed.get("cta"),
             cta_label=parsed["cta_label"],
             cta_topic=parsed["cta_topic"],
+            based_on=parsed.get("based_on"),
             supporting_stat_note=parsed["supporting_stat_note"],
             evidence_snapshot=stored_snapshot,
             model_used=model_used,
@@ -816,10 +1143,13 @@ def get_or_generate_weekly_insight(
             {
                 "week_key": target_week,
                 "insight_text": parsed["insight_text"],
+                "lesson": parsed.get("lesson"),
                 "highlight_phrase": parsed["highlight_phrase"],
                 "angle": parsed["angle"],
+                "cta": parsed.get("cta"),
                 "cta_label": parsed["cta_label"],
                 "cta_topic": parsed["cta_topic"],
+                "based_on": parsed.get("based_on"),
                 "model_used": model_used,
                 "source": source,
                 "window_days": int(snapshot["window_days"]),

@@ -79,16 +79,22 @@ def call_voo_llm(
     max_tokens: int = 1000,
     use_web_search: Optional[bool] = None,
     primary_provider: Optional[str] = None,
+    timeout_seconds: Optional[float] = None,
+    json_mode: bool = True,
 ) -> Tuple[Optional[str], Optional[str]]:
     """
     Call xAI Grok (Responses API with JSON mode) or NVIDIA NIM.
 
     Uses `primary_provider` override when supplied (e.g. 'nvidia'), otherwise falls
-    back to VOO_PRIMARY_PROVIDER (default 'grok').
+    back to VOO_PRIMARY_PROVIDER (default 'grok'). Uses fast timeout failover
+    (default 20s per attempt, 0 SDK retries) so interactive requests switch to
+    the backup provider quickly rather than blocking.
     """
     nvidia_key = os.getenv("NVIDIA_API_KEY")
     xai_key = os.getenv("XAI_API_KEY")
     resolved_provider = (primary_provider or os.getenv("VOO_PRIMARY_PROVIDER", "grok")).strip().lower()
+    resolved_timeout = float(timeout_seconds if timeout_seconds is not None else os.getenv("VOO_LLM_TIMEOUT_SECONDS", "20.0"))
+    resolved_retries = int(os.getenv("VOO_LLM_SDK_RETRIES", "0"))
 
     from openai import OpenAI
 
@@ -100,12 +106,14 @@ def call_voo_llm(
     def _call_grok() -> Tuple[Optional[str], Optional[str]]:
         if not xai_key:
             return None, None
-        model_name = os.getenv("VOO_GROK_MODEL", "grok-4.3").strip() or "grok-4.3"
+        default_grok = os.getenv("VOO_GROK_MODEL", "grok-4.3").strip() or "grok-4.3"
+        fast_grok = os.getenv("VOO_FAST_MODEL", "").strip()
+        model_name = fast_grok if (fast_grok and mode in ("summary", "question_check")) else default_grok
         client = OpenAI(
             api_key=xai_key,
             base_url="https://api.x.ai/v1",
-            timeout=45.0,
-            max_retries=2,
+            timeout=resolved_timeout,
+            max_retries=resolved_retries,
         )
         request_kwargs: Dict[str, Any] = {
             "model": model_name,
@@ -113,10 +121,11 @@ def call_voo_llm(
             "input": user_prompt,
             "temperature": temperature,
             # Reasoning models spend part of the budget before emitting JSON.
-            "max_output_tokens": max(max_tokens * 3, 2500),
-            "text": {"format": {"type": "json_object"}},
+            "max_output_tokens": max(max_tokens * 3, 2500) if json_mode else max_tokens,
             "store": False,
         }
+        if json_mode:
+            request_kwargs["text"] = {"format": {"type": "json_object"}}
         if use_web_search:
             request_kwargs["tools"] = [{"type": "web_search"}]
 
@@ -137,18 +146,26 @@ def call_voo_llm(
         client = OpenAI(
             api_key=nvidia_key,
             base_url="https://integrate.api.nvidia.com/v1",
-            timeout=45.0,
-            max_retries=2,
+            timeout=resolved_timeout,
+            max_retries=resolved_retries,
         )
-        completion = client.chat.completions.create(
-            model=model_name,
-            messages=[
+        call_kwargs: Dict[str, Any] = {
+            "model": model_name,
+            "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            temperature=temperature,
-            max_tokens=max(max_tokens * 2, 1500),
-        )
+            "temperature": temperature,
+            "max_tokens": max(max_tokens * 2, 1500),
+        }
+        try:
+            completion = client.chat.completions.create(
+                **call_kwargs,
+                **({"response_format": {"type": "json_object"}} if json_mode else {}),
+            )
+        except Exception:
+            # Graceful fallback if the hosted endpoint rejects response_format
+            completion = client.chat.completions.create(**call_kwargs)
         if completion and completion.choices:
             content = (completion.choices[0].message.content or "").strip()
             if content:

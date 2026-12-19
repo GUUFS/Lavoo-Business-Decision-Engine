@@ -217,6 +217,9 @@ def format_analysis_for_frontend(analysis: BusinessAnalysis) -> Dict[str, Any]:
         # Additional context
         "exclusions_note": analysis.exclusions_note,
         "motivational_quote": analysis.motivational_quote,
+        "voo_insight": getattr(analysis, "voo_insight", None),
+        "voo_insight_line": getattr(analysis, "voo_insight_line", None),
+        "voo_insight_type": getattr(analysis, "voo_insight_type", None),
         # "Based on: what you told us and your page (...)" (empty before Dec 2026)
         "based_on": getattr(analysis, "based_on", None),
         # Recommendation mode (single tool vs automation stack)

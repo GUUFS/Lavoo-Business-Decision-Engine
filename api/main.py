@@ -1421,8 +1421,11 @@ def run_heavy_schema_migrations():
             try:
                 db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS recommendation_mode VARCHAR"))
                 db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS single_tool_recommendation JSON"))
+                db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight TEXT"))
+                db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_line TEXT"))
+                db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_type VARCHAR(40)"))
             except Exception as e:
-                logger.warning(f"Failed to add recommendation mode columns: {e}")
+                logger.warning(f"Failed to add recommendation mode / voo_insight columns: {e}")
 
             try:
                 db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS flutterwave_card_token VARCHAR(500)"))
@@ -1855,6 +1858,11 @@ def run_heavy_schema_migrations():
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS spice_count INTEGER DEFAULT 0",
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS quoted_discussion_id INTEGER REFERENCES community_discussions(id) ON DELETE SET NULL",
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS ai_takeaways JSON",
+            "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS direct_answer TEXT",
+            "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS warnings JSON",
+            "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS lesson TEXT",
+            "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS cta VARCHAR(60)",
+            "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS based_on JSON",
             "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS show_mission_comments_in_community BOOLEAN DEFAULT FALSE",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS pinned_profile_post_ids JSON DEFAULT '[]'",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_public_metrics BOOLEAN DEFAULT FALSE",

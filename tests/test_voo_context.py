@@ -11,11 +11,13 @@ from api.routes.community.community import _mentions_lavoo, _shares_topic
 
 
 def test_angle_prompt_uses_the_shared_glossary_and_the_reading_rule():
-    community.VOO_ANGLE_SYSTEM_PROMPT = None          # rebuild from the files
+    community.VOO_CORE_TEXT = None
+    community.VOO_GLOSSARY_TEXT = None
+    community.VOO_ANGLE_SYSTEM_PROMPT = None          # rebuild from the modular files
     prompt = community.get_voo_angle_system_prompt()
     assert "{{GLOSSARY}}" not in prompt
-    assert prompt.count("LAVOO PLATFORM GLOSSARY") == 1
-    assert "Use it only for questions that name Lavoo" in prompt     # the current glossary file
+    assert prompt.count("LAVOO FACTS") == 1
+    assert "Use them only for questions that name Lavoo" in prompt     # shared voo_lavoo_facts.txt
     assert "WHAT A QUESTION IS ABOUT" in prompt
     assert '"the app", "the platform", "my users"' in prompt
 

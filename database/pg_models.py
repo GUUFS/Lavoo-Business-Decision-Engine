@@ -475,6 +475,10 @@ class BusinessAnalysis(Base):
     exclusions_note = Column(Text, nullable=True)  # What was excluded and why
     based_on = Column(Text, nullable=True)  # "Based on: what you told us and your website (example.com)", shown on the result
     motivational_quote = Column(Text, nullable=True)  # LLM-generated quote
+    # Step 6b second-opinion Voo's Insight (NVIDIA primary, Grok backup; share-safe without money/names)
+    voo_insight = deferred(Column(Text, nullable=True))
+    voo_insight_line = deferred(Column(Text, nullable=True))
+    voo_insight_type = deferred(Column(String(40), nullable=True))
 
     # Admin Monitoring Fields
     confidence_score = Column(Integer, nullable=True)  # 0-100 confidence score
@@ -2411,7 +2415,9 @@ class VooAngleLog(Base):
     angle = Column(Text, nullable=True)
     angle_type = Column(String(100), nullable=False)
     reasoning = Column(Text, nullable=True)
+    direct_answer = deferred(Column(Text, nullable=True))
     obvious_answer = Column(Text, nullable=True)
+    warnings = deferred(Column(JSON, nullable=True))
     model = Column(String(100), nullable=True)
 
     discussion = relationship("CommunityDiscussion")
@@ -2534,10 +2540,13 @@ class BuildRoomWeeklyInsight(Base):
     id = Column(Integer, primary_key=True, index=True)
     week_key = Column(String(16), unique=True, index=True, nullable=False)
     insight_text = Column(Text, nullable=False)
+    lesson = deferred(Column(Text, nullable=True))
     highlight_phrase = Column(String(120), nullable=True)
     angle = Column(String(60), nullable=False, default="reflections_momentum")
+    cta = deferred(Column(String(60), nullable=True))
     cta_label = Column(String(60), nullable=False, default="Add Reflection")
     cta_topic = Column(String(60), nullable=False, default="reflections")
+    based_on = deferred(Column(JSON, nullable=True))
     supporting_stat_note = Column(Text, nullable=True)
     evidence_snapshot = Column(JSON, nullable=True)
     model_used = Column(String(120), nullable=True)
