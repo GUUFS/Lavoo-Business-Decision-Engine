@@ -460,3 +460,93 @@ def test_step6b_checkup_insight_and_weekly_v2_validation_plus_golden_fixtures():
     cases = json.loads(fixture_path.read_text(encoding="utf-8"))
     assert len(cases) == 25
     assert any("Uber" in c.get("title", "") for c in cases)
+
+
+def test_voo_angle_savepoint_and_stale_scheduled_recovery():
+    """Verify Voo reply commits even if VooAngleLog write fails, and stale errors exit scheduled."""
+    import asyncio
+
+    factory = _make_memory_session_factory()
+    db = factory()
+    try:
+        bot = User(
+            name="Voo's Angle",
+            username="voo",
+            email="voo@lavoo.io",
+            is_bot=True,
+            role="ai_bot",
+            password="x",
+            confirm_password="x",
+        )
+        member = User(
+            name="Kingsley",
+            username="kingsley",
+            email="kingsley@test.local",
+            subscription_status="active",
+            subscription_plan="pro",
+            password="x",
+            confirm_password="x",
+        )
+        ch = CommunityChannel(name="Questions", slug="questions", category="Questions")
+        db.add_all([bot, member, ch])
+        db.commit()
+
+        # 1. Reply commits cleanly even when VooAngleLog instantiation raises an error
+        post1 = CommunityDiscussion(
+            channel_id=ch.id,
+            user_id=member.id,
+            title="Do you think AI will replace developers in the long run?",
+            content="@voo Do you think AI will replace developers in years to come? What do you think now",
+            post_type="questions",
+            voo_status="scheduled",
+            voo_scheduled_for=datetime.now(timezone.utc) - timedelta(seconds=10),
+        )
+        db.add(post1)
+        db.commit()
+
+        def fake_voo(system_prompt, user_prompt, mode="angle", **kwargs):
+            if mode == "question_check":
+                return json.dumps({"asks": True, "distress": False}), "grok-4.3"
+            return json.dumps({
+                "respond": True,
+                "decline_reason": "none",
+                "question_type": "direct",
+                "reasoning": "AI changes the typing work, not the product choices or edge cases.",
+                "direct_answer": "AI will shrink routine coding work, not replace developers who own product tradeoffs.",
+                "obvious_answer": "Developers should learn AI tools.",
+                "angle_type": "second_order",
+                "angle": "AI will cut routine typing work, not remove people who turn messy needs into reliable software.\n\nWhen code gets cheaper to produce, broken edge cases and unclear rules multiply faster. Teams still need engineers who catch what users actually meant before bugs hit billing or customer trust.",
+                "test": "",
+            }), "grok-4.3"
+
+        with patch.object(community_routes, "_call_voo_llm", side_effect=fake_voo), \
+             patch.object(VooAngleLog, "__init__", side_effect=RuntimeError("simulated missing column")):
+            posted = asyncio.run(community_routes._process_single_voo_reply(post1.id, db, voo_user=bot))
+
+        assert posted is True
+        db.refresh(post1)
+        assert post1.voo_status == "completed"
+        assert post1.voo_reply_id is not None
+
+        # 2. Repeated/stale exception marks scheduled discussion skipped rather than wedging forever
+        post2 = CommunityDiscussion(
+            channel_id=ch.id,
+            user_id=member.id,
+            title="Stuck post question?",
+            content="@voo Why is this stuck?",
+            post_type="questions",
+            voo_status="scheduled",
+            voo_scheduled_for=datetime.now(timezone.utc) - timedelta(minutes=25),
+        )
+        db.add(post2)
+        db.commit()
+
+        with patch.object(community_routes, "_generate_voo_angle_reply", side_effect=RuntimeError("unexpected crash")):
+            ok2 = asyncio.run(community_routes._process_single_voo_reply(post2.id, db, voo_user=bot))
+
+        assert ok2 is False
+        db.refresh(post2)
+        assert post2.voo_status == "skipped"
+        assert post2.voo_scheduled_for is None
+    finally:
+        db.close()
