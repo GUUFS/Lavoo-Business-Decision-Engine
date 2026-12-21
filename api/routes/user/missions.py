@@ -4,7 +4,7 @@ Missions are dynamically generated from user's business analyses
 Each action plan becomes a trackable mission
 """
 import logging
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
@@ -18,6 +18,7 @@ from decision_engine.voo_study import (
     flatten_roadmap_tasks as _flatten_roadmap_tasks,
     get_or_generate_voo_study,
 )
+from decision_engine.reflection_answers import clean_answers
 
 
 def _parse_action_plans(analysis):
@@ -58,6 +59,11 @@ router = APIRouter(prefix="/missions", tags=["missions"], dependencies=[Depends(
 
 class MissionStepComplete(BaseModel):
     reflection: Optional[str] = None
+    # The quick tapped questions (prototype v36): private, counted without names.
+    answers: Optional[Dict[str, Any]] = None
+    # Share the written reflection to The Build Room (None keeps the old
+    # behaviour: shared unless sharing is turned off in settings).
+    share: Optional[bool] = None
 
 
 class MissionResponse(BaseModel):
@@ -730,6 +736,10 @@ def get_mission_details(
         reflections = _ensure_dict(user_progress.get('reflections', {}), "reflections")
         roadmap_comments = _ensure_dict(user_progress.get('roadmap_comments', {}), "roadmap_comments")
         mission_config = _ensure_dict(user_progress.get('mission_config'), "mission_config") or None
+        # The quick answers, the reflections kept private, and the drafts.
+        saved_answers = _ensure_dict(user_progress.get('answers', {}), "answers")
+        private = set(_ensure_list(user_progress.get('private_reflections', []), "private_reflections"))
+        writes = _ensure_dict(user_progress.get('writes', {}), "writes")
 
         primary_bottleneck = _ensure_dict(analysis.primary_bottleneck, "primary_bottleneck")
 
@@ -751,7 +761,9 @@ def get_mission_details(
                 'points': 20,
                 'completed_at': completion_dates.get(step_id),
                 'reflection': reflections.get(step_id),
-                'comments': roadmap_comments.get(task['frontend_id'], [])
+                'comments': roadmap_comments.get(task['frontend_id'], []),
+                'answers': saved_answers.get(step_id),
+                'shared': step_id not in private,
             })
 
         total = len(roadmap_tasks)
@@ -774,6 +786,8 @@ def get_mission_details(
                 'status': 'completed' if done_count == total else ('active' if done_count > 0 else 'not_started'),
                 'steps': steps,
                 'mission_config': mission_config,
+                # "Write it for me" drafts, by Mission number (private).
+                'writes': writes,
             }
         }
 
@@ -867,6 +881,21 @@ def complete_mission_step(
                 current_user.total_chops = (current_user.total_chops or 0) + 20
                 chops_this_call += 20
                 logger.info(f"[Missions] Awarded 20 reflection chops for {step_id}")
+            # 2c. Kept private when they turned "Share to The Build Room" off:
+            #     the feed skips it (api/routes/community/community.py).
+            private = [s for s in _ensure_list(user_progress.get('private_reflections', []), "private_reflections") if s != step_id]
+            if body.share is False:
+                private.append(step_id)
+                comments[task_id][-1]['private'] = True
+            user_progress['private_reflections'] = private
+
+        # 3. The quick tapped answers: private, saved by step so they can be
+        #    counted. Only answers the form can give are kept.
+        answers = clean_answers(body.answers)
+        if answers:
+            saved_answers = _ensure_dict(user_progress.get('answers', {}), "answers")
+            saved_answers[step_id] = {**answers, 'at': datetime.now(timezone.utc).isoformat()}
+            user_progress['answers'] = saved_answers
 
         # Update analysis with new progress
         analysis.user_progress = user_progress
@@ -901,3 +930,141 @@ def complete_mission_step(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to complete mission step"
         )
+
+
+# ===== Write it for me (Premium, prototype v37) =====
+# A Mission whose main job is words carries a "write" tag. A Premium owner
+# asks Lavoo to write those words; Lavoo writes a draft from the check-up and
+# saves it, private, by Mission (user_progress["writes"]). The owner edits,
+# copies and sends it themselves. Lavoo never sends anything.
+
+# Plans that may use it: Premium, and the Lavoo team (who test it).
+WRITE_TIERS = {"premium", "admin", "staff"}
+
+
+class WriteRequest(BaseModel):
+    where: str = ""     # where it will go (WhatsApp, Email ...); empty for a guide
+    note: str = ""      # anything new since the check-up (optional)
+    change: str = ""    # "Make it shorter" / "Make it warmer and more personal", or empty
+    last: str = ""      # the draft being changed (only with "change")
+
+
+class WriteSaveRequest(BaseModel):
+    text: Optional[str] = None   # the owner's edited draft
+    copied: Optional[bool] = None
+
+
+def _writing_mission(db: Session, user: User, analysis_id: int, day: int):
+    """The analysis, its v3.5 check-up and the Mission for a writing request.
+    Raises a clear error when any of them is missing."""
+    # 1. Their own analysis.
+    analysis = db.query(BusinessAnalysis).filter(
+        BusinessAnalysis.id == analysis_id, BusinessAnalysis.user_id == user.id
+    ).first()
+    if not analysis:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Mission not found")
+    # 2. A v3.5 check-up with that Mission, and the Mission has a writing job.
+    checkup = _ensure_dict(analysis.checkup, "checkup")
+    missions = checkup.get("missions") if isinstance(checkup.get("missions"), list) else []
+    if not (1 <= day <= len(missions)) or not isinstance(missions[day - 1], dict) or not missions[day - 1].get("write"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This Mission has nothing to write")
+    return analysis, checkup, missions[day - 1]
+
+
+def _require_premium(db: Session, user: User) -> None:
+    """Write it for me is part of Premium (Starter and Pro see it locked)."""
+    from decision_engine.checkup_limits import checkup_allowance
+    if checkup_allowance(db, user)["tier"] not in WRITE_TIERS:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Write it for me is part of Premium.")
+
+
+@router.post("/{analysis_id}/write/{day}")
+async def write_mission_words(
+    analysis_id: int,
+    day: int,
+    body: WriteRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Writes (or rewrites) the draft for one Mission with the Step 7b prompt."""
+    from decision_engine.agentic_analyzer import create_analyzer
+    from decision_engine.write_for_me import CHANGES, WRITE_KINDS, write_draft, writing_model_ask
+
+    # 1. Premium only, their own Mission, and it has a writing job.
+    _require_premium(db, current_user)
+    analysis, checkup, mission = _writing_mission(db, current_user, analysis_id, day)
+
+    # 2. The answers from the form, checked: where it goes must fit the kind
+    #    (a guide has no "where"), and a change is one of the two buttons.
+    places = WRITE_KINDS.get(mission["write"].get("kind"), [])
+    where = body.where.strip()
+    if places and where not in places:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Choose where it will go, so Lavoo can fit the length and tone.")
+    if not places:
+        where = ""
+    change = body.change.strip()
+    if change and change not in CHANGES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown change")
+    note = body.note.strip()[:300]
+    last = body.last.strip()[:3000] if change else ""
+
+    # 3. One call to the model. Anything unusable is an error, never a guess.
+    try:
+        analyzer = create_analyzer(db)
+        text = await write_draft(
+            writing_model_ask(analyzer), checkup=checkup, told=analysis.business_goal or "",
+            mission=mission, market=checkup.get("market"), owner=current_user.name,
+            where=where, note=note, change=change, last=last,
+        )
+    except Exception as e:
+        logger.error(f"[Write] draft failed for analysis {analysis_id} Mission {day}: {type(e).__name__}: {e}")
+        text = None
+    if not text:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY,
+                            detail="That did not work. Try again in a moment.")
+
+    # 4. Save it, private, by Mission number.
+    user_progress = _ensure_dict(analysis.user_progress, "user_progress")
+    writes = _ensure_dict(user_progress.get('writes', {}), "writes")
+    writes[str(day)] = {**writes.get(str(day), {}), 'where': where, 'note': note, 'text': text,
+                        'edited': False, 'at': datetime.now(timezone.utc).isoformat()}
+    user_progress['writes'] = writes
+    analysis.user_progress = user_progress
+    flag_modified(analysis, 'user_progress')
+    db.commit()
+    return {"success": True, "data": writes[str(day)]}
+
+
+@router.put("/{analysis_id}/write/{day}")
+def save_mission_words(
+    analysis_id: int,
+    day: int,
+    body: WriteSaveRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Saves the owner's changes to a draft (or that it was copied)."""
+    # 1. Premium only, their own Mission, and a draft to change.
+    _require_premium(db, current_user)
+    analysis, _, _ = _writing_mission(db, current_user, analysis_id, day)
+    user_progress = _ensure_dict(analysis.user_progress, "user_progress")
+    writes = _ensure_dict(user_progress.get('writes', {}), "writes")
+    draft = dict(writes.get(str(day)) or {})
+    if not draft:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No draft yet")
+    # 2. Their words, and whether it was copied.
+    if body.text is not None:
+        draft['text'] = body.text[:3000]
+        draft['edited'] = True
+    if body.copied:
+        draft['copied'] = True
+    draft['at'] = datetime.now(timezone.utc).isoformat()
+    # 3. Save.
+    writes[str(day)] = draft
+    user_progress['writes'] = writes
+    analysis.user_progress = user_progress
+    flag_modified(analysis, 'user_progress')
+    db.commit()
+    return {"success": True, "data": draft}

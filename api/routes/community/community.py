@@ -3472,10 +3472,14 @@ def _get_cached_mission_reflections(db: Session) -> List[dict]:
 
             completion_dates = up.get('completion_dates', {}) if isinstance(up.get('completion_dates'), dict) else {}
             reflections_dict = up.get('reflections', {}) if isinstance(up.get('reflections'), dict) else {}
+            # Reflections the owner kept private ("Share to The Build Room" off) never show here.
+            private_ids = set(up.get('private_reflections') or []) if isinstance(up.get('private_reflections'), list) else set()
             roadmap_comments = up.get('roadmap_comments', {}) if isinstance(up.get('roadmap_comments'), dict) else {}
 
             # 1. Primary: Step reflections created on mission step completion
             for step_id, text in reflections_dict.items():
+                if step_id in private_ids:
+                    continue
                 if not _is_valid_reflection_text(text):
                     continue
                 clean_text = text.strip()
@@ -3535,7 +3539,7 @@ def _get_cached_mission_reflections(db: Session) -> List[dict]:
                 if not isinstance(comments, list):
                     continue
                 for comment in comments:
-                    if not isinstance(comment, dict):
+                    if not isinstance(comment, dict) or comment.get('private'):
                         continue
                     text = (comment.get('text') or '').strip()
                     if not _is_valid_reflection_text(text):
@@ -5657,9 +5661,13 @@ def _extract_user_mission_reflections(
 
         completion_dates = up.get("completion_dates") if isinstance(up.get("completion_dates"), dict) else {}
         reflections_dict = up.get("reflections") if isinstance(up.get("reflections"), dict) else {}
+        # Reflections the owner kept private ("Share to The Build Room" off) never show here.
+        private_ids = set(up.get("private_reflections") or []) if isinstance(up.get("private_reflections"), list) else set()
         roadmap_comments = up.get("roadmap_comments") if isinstance(up.get("roadmap_comments"), dict) else {}
 
         for step_id, text in reflections_dict.items():
+            if step_id in private_ids:
+                continue
             if not _is_valid_reflection_text(text):
                 continue
             clean_text = text.strip()
@@ -5699,7 +5707,7 @@ def _extract_user_mission_reflections(
             if not isinstance(comments, list):
                 continue
             for comment in comments:
-                if not isinstance(comment, dict):
+                if not isinstance(comment, dict) or comment.get("private"):
                     continue
                 text = (comment.get("text") or "").strip()
                 if not _is_valid_reflection_text(text):
