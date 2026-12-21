@@ -34,7 +34,7 @@ from sqlalchemy.orm import Session
 
 from database.pg_models import AITool
 from decision_engine.result_consistency import currency_rule, fix_currency, sync_tool_names
-from decision_engine.text_cleanup import strip_dashes_deep, strip_step_label
+from decision_engine.text_cleanup import as_bool, strip_dashes_deep, strip_step_label, tighten_step
 from decision_engine.recommender_db import (
     _safe_parse_text_list,
     compile_catalog_name_pattern,
@@ -517,7 +517,7 @@ Return JSON only, no markdown:
                 result_text = result_text.split("```")[1].split("```")[0].strip()
             result = _safe_json_loads(result_text)
             return {
-                "is_safe": bool(result.get("is_safe", True)),
+                "is_safe": as_bool(result.get("is_safe", True)),
                 "reason": result.get("reason", ""),
                 "suggestions": result.get("suggestions", []),
             }
@@ -614,7 +614,7 @@ Return JSON only, no markdown:
                 if q.get("question")
             ]
             return {
-                "needs_clarification": bool(result.get("needs_clarification", False)) and len(questions) > 0,
+                "needs_clarification": as_bool(result.get("needs_clarification", False)) and len(questions) > 0,
                 "questions": questions,
             }
         except Exception as e:
@@ -1010,6 +1010,50 @@ OUTPUT FORMAT (JSON only, no markdown, no leading dashes in any text value):
         "source", "country", "city", "state", "quantity", "value", "number",
     }
     _STEP_TOOL_PASS_THRESHOLD = 4  # of 5 criteria must clear their bar
+
+    async def _shorten_steps(self, steps: list[str]) -> list[str]:
+        """Check and repair for plan steps (like Step 9 of the v3.5 prompt
+        pack): any step over STEP_REPAIR_WORDS goes back to the fast model
+        once, to be rewritten as one plain sentence of 15 words or fewer.
+        Steps that are short already are never sent. If the repair fails,
+        tighten_step cuts the long step at a natural break instead."""
+        from decision_engine.text_cleanup import STEP_MAX_WORDS
+        # 1. Which steps are too long.
+        long_ones = [i for i, st in enumerate(steps) if len(st.split()) > STEP_MAX_WORDS - 4]
+        if not long_ones:
+            return [tighten_step(st) for st in steps]
+        # 2. One small call rewrites only those, keeping meaning, order and tool names.
+        listing = "\n".join(f"{n + 1}. {steps[i]}" for n, i in enumerate(long_ones))
+        prompt = (
+            "Rewrite each business action step below as ONE plain sentence of 15 words or fewer, "
+            "starting with a verb. Keep the action, its concrete result and any product name it uses. "
+            "Drop timings, file titles, and any 'completion signal' clause. Easy everyday words. "
+            "No semicolons, no dashes, no formula syntax such as =AI.\n\n"
+            f"STEPS:\n{listing}\n\n"
+            'Return JSON only: {"steps": ["rewritten step 1", "rewritten step 2"]} in the same order.'
+        )
+        try:
+            answer = await self._llm(
+                model=self.fast_model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.2,
+                max_tokens=400,
+            )
+            # The JSON, with or without ``` fences.
+            raw = (answer.choices[0].message.content or "").strip()
+            if "```" in raw:
+                raw = raw.split("```")[1].removeprefix("json").strip()
+            parsed = _safe_json_loads(raw)
+            rewritten = (parsed.get("steps") if isinstance(parsed, dict) else None) or []
+            # 3. Use a rewrite only when it is really shorter and not empty.
+            for n, i in enumerate(long_ones):
+                new = rewritten[n] if n < len(rewritten) and isinstance(rewritten[n], str) else ""
+                if new.strip() and len(new.split()) < len(steps[i].split()):
+                    steps[i] = new.strip()
+        except Exception as repair_error:
+            logger.warning(f"Step shortening failed, cutting at natural breaks instead: {repair_error}")
+        # 4. Last guard: cut anything still long at a natural break.
+        return [tighten_step(st) for st in steps]
 
     async def _assign_tools_to_steps(
         self, action_plans: list[dict], user_query: str
@@ -1929,6 +1973,9 @@ Bad: "You will improve customer loyalty."
                         )
                         body = _json_from(answer.choices[0].message.content)
                         if isinstance(body, dict) and body.get("what_to_do"):
+                            # Every step short and to the point, even when the AI writes long ones.
+                            body["what_to_do"] = await self._shorten_steps(
+                                [s for s in body["what_to_do"] if isinstance(s, str)])
                             return {"id": index + 1, "title": plan["title"],
                                     "effort_level": plan.get("effort_level") or "Medium", **{
                                         k: v for k, v in body.items() if k not in ("id", "title")}}

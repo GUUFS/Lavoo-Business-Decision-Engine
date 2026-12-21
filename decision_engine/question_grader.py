@@ -39,6 +39,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from database.pg_models import BusinessAnalysis, ClarityCorpus, ClarityGrade
+from decision_engine.text_cleanup import as_bool
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +141,8 @@ def parse_grade(raw: str, asked: list[str]) -> dict:
         if q and " ".join(q.lower().split()) not in asked_keys:
             missing.append({"question": q[:300], "why": str(item.get("why") if isinstance(item, dict) else "")[:300]})
     changed = data.get("answers_changed_diagnosis")
-    should_ask = bool(data.get("should_have_asked"))
+    # Read strictly: the text "false" must count as no (see text_cleanup.as_bool).
+    should_ask = as_bool(data.get("should_have_asked"))
     # 4. No questions were needed: nothing can be missing.
     if not should_ask:
         missing = []
