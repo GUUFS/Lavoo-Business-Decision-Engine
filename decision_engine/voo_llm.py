@@ -93,7 +93,8 @@ def call_voo_llm(
     nvidia_key = os.getenv("NVIDIA_API_KEY")
     xai_key = os.getenv("XAI_API_KEY")
     resolved_provider = (primary_provider or os.getenv("VOO_PRIMARY_PROVIDER", "grok")).strip().lower()
-    resolved_timeout = float(timeout_seconds if timeout_seconds is not None else os.getenv("VOO_LLM_TIMEOUT_SECONDS", "20.0"))
+    default_timeout = "32.0" if mode in ("angle", "followup") else "20.0"
+    resolved_timeout = float(timeout_seconds if timeout_seconds is not None else os.getenv("VOO_LLM_TIMEOUT_SECONDS", default_timeout))
     resolved_retries = int(os.getenv("VOO_LLM_SDK_RETRIES", "0"))
 
     from openai import OpenAI
@@ -129,7 +130,15 @@ def call_voo_llm(
         if use_web_search:
             request_kwargs["tools"] = [{"type": "web_search"}]
 
-        response = client.responses.create(**request_kwargs)
+        try:
+            response = client.responses.create(**request_kwargs)
+        except Exception:
+            if model_name == "grok-4.3" and not os.getenv("VOO_GROK_MODEL"):
+                request_kwargs["model"] = "grok-4-1-fast-reasoning"
+                model_name = "grok-4-1-fast-reasoning"
+                response = client.responses.create(**request_kwargs)
+            else:
+                raise
         content = extract_responses_text(response)
         if content:
             resolved_model = getattr(response, "model", None) or model_name

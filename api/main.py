@@ -1100,8 +1100,22 @@ async def run_scheduled_voo_bot_job():
     """
     Runs every 60 seconds in the background inside FastAPI.
     Checks for question discussions where voo_status == 'scheduled' and voo_scheduled_for <= now.
-    Generates intelligent follow-up via xAI Grok and posts as Voo (System Bot).
+    Generates intelligent follow-up via Voo and posts as Voo (System Bot).
     """
+    await asyncio.sleep(12)
+    try:
+        from database.pg_connections import SessionLocal
+        from api.routes.community.community import recover_skipped_voo_posts
+        raw_ids = os.getenv("VOO_RECOVERY_POST_IDS", "244")
+        target_ids = [int(tok.strip()) for tok in raw_ids.split(",") if tok.strip().isdigit()]
+        if target_ids:
+            with SessionLocal() as db:
+                recovered = await recover_skipped_voo_posts(db=db, post_ids=target_ids)
+                if recovered:
+                    logger.info("[voo-bot-job] Startup recovery posted Voo's Angle for posts: %s", recovered)
+    except Exception as exc:
+        logger.warning("[voo-bot-job] Startup recovery check error: %s", exc)
+
     while True:
         await asyncio.sleep(60)
         try:
