@@ -292,6 +292,11 @@ def compute_most_respected(
             "user_id": user.id,
             "name": user.name,
             "username": user.username,
+            "is_staff": bool(
+                getattr(user, "is_staff", False)
+                or getattr(user, "is_admin", False)
+                or (getattr(user, "role", "") or "").lower() in ("admin", "moderator", "lavoo_team")
+            ),
             "total_chops": user.total_chops or 0,
             "engagement_score": _clean_score(engagement_score),
             "unique_engaged_peers": int(unique_engaged_peers or 0),
