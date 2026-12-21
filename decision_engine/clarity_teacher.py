@@ -71,7 +71,7 @@ def _candidates(db: Session, limit: int, random_checks: int = RANDOM_CHECKS_PER_
     rows = db.execute(text(f"""
         SELECT id, submission_text, needs_clarification, questions, outcome, decision_path, confidence
         FROM clarity_corpus
-        WHERE source = 'live'
+        WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account))
           AND teacher_reviewed_at IS NULL
           AND created_at < now() - interval '{MIN_AGE_MINUTES} minutes'
           AND (outcome = 'skipped' OR answer_trusted IS FALSE
@@ -98,7 +98,7 @@ def _candidates(db: Session, limit: int, random_checks: int = RANDOM_CHECKS_PER_
         confident = db.execute(text(f"""
             SELECT id, submission_text, needs_clarification, questions, outcome, decision_path, confidence
             FROM clarity_corpus
-            WHERE source = 'live' AND teacher_reviewed_at IS NULL
+            WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account)) AND teacher_reviewed_at IS NULL
               AND created_at < now() - interval '{MIN_AGE_MINUTES} minutes'
               AND NOT {_WEAK_SQL}
             ORDER BY random()
@@ -152,7 +152,7 @@ def why_nothing_to_check(db: Session) -> str:
                count(*) FILTER (WHERE created_at >= now() - interval '{MIN_AGE_MINUTES} minutes') AS too_new,
                count(*) FILTER (WHERE created_at < now() - interval '{MIN_AGE_MINUTES} minutes'
                                 AND NOT {_WEAK_SQL}) AS confident
-        FROM clarity_corpus WHERE source = 'live' AND teacher_reviewed_at IS NULL
+        FROM clarity_corpus WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account)) AND teacher_reviewed_at IS NULL
     """), {"low": LOW_CONFIDENCE}).mappings().one()
     # 2. Nothing unchecked at all.
     if not row["unchecked"]:
@@ -220,7 +220,7 @@ def _mark_reviewed(db: Session, submission_text: str, agreed: bool) -> None:
     whether the LLM agreed, so _candidates never picks them again."""
     db.execute(text("""
         UPDATE clarity_corpus SET teacher_reviewed_at = :now, teacher_agreed = :agreed
-        WHERE source = 'live' AND teacher_reviewed_at IS NULL AND lower(submission_text) = lower(:t)
+        WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account)) AND teacher_reviewed_at IS NULL AND lower(submission_text) = lower(:t)
     """), {"now": datetime.now(UTC), "agreed": agreed, "t": submission_text})
 
 
@@ -468,7 +468,7 @@ def clarity_stats(db: Session, days: int = 30) -> dict:
                count(*) FILTER (WHERE decision_path = 'blend') AS path_blend,
                count(*) FILTER (WHERE decision_path = 'reasoner') AS path_reasoner
         FROM clarity_corpus
-        WHERE source = 'live' AND created_at > now() - make_interval(days => :days)
+        WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account)) AND created_at > now() - make_interval(days => :days)
         GROUP BY 1 ORDER BY 1
     """), {"days": days}).mappings().all()
     corpus = db.execute(text("SELECT source, count(*) AS n FROM clarity_corpus GROUP BY source")).mappings().all()
@@ -580,13 +580,13 @@ def _founder_numbers(db: Session, days: int) -> dict:
           count(*) FILTER (WHERE decision_path = 'blend')              AS borrowed,
           count(*) FILTER (WHERE decision_path = 'reasoner')           AS own,
           max(created_at) FILTER (WHERE outcome = 'answered')          AS last_answered_at
-        FROM clarity_corpus WHERE source = 'live' AND {_THIS_PERIOD}
+        FROM clarity_corpus WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account)) AND {_THIS_PERIOD}
     """), {"days": days}).mappings().one()
     # 2. The period before, for "up from" comparisons.
     before = db.execute(text(f"""
         SELECT count(*)                                                      AS decisions,
                count(*) FILTER (WHERE decision_path IN ('neighbor', 'blend')) AS learned
-        FROM clarity_corpus WHERE source = 'live' AND {_PERIOD_BEFORE}
+        FROM clarity_corpus WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account)) AND {_PERIOD_BEFORE}
     """), {"days": days}).mappings().one()
     return {**dict(now), "decisions_before": before["decisions"], "learned_before": before["learned"]}
 
@@ -856,12 +856,12 @@ def decision_history(db: Session, view: str = "all", limit: int = 25, offset: in
     rows = db.execute(text(f"""
         SELECT id, submission_text, needs_clarification, questions, outcome, answers, confidence,
                decision_path, reasoning, user_id, created_at, teacher_reviewed_at, teacher_agreed
-        FROM clarity_corpus WHERE source = 'live' AND {where}
+        FROM clarity_corpus WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account)) AND {where}
         ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset
     """), {"limit": limit, "offset": offset}).mappings().all()
     counts = dict(db.execute(text("SELECT " + ", ".join(
         f"count(*) FILTER (WHERE {sql}) AS {name}" for name, sql in _HISTORY_VIEWS.items()
-    ) + " FROM clarity_corpus WHERE source = 'live'")).mappings().one())
+    ) + " FROM clarity_corpus WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account))")).mappings().one())
     if not rows:
         return {"items": [], "total": counts.get(view, 0), "counts": counts}
 
@@ -910,7 +910,7 @@ def decision_history(db: Session, view: str = "all", limit: int = 25, offset: in
         SELECT id, submission_text, decision_path, created_at,
                CAST(reasoning->>'precedent_id' AS INTEGER) AS precedent_id
         FROM clarity_corpus
-        WHERE source = 'live' AND decision_path IN ('neighbor', 'blend')
+        WHERE source = 'live' AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account)) AND decision_path IN ('neighbor', 'blend')
           AND reasoning IS NOT NULL AND CAST(reasoning->>'precedent_id' AS INTEGER) = ANY(:ids)
         ORDER BY created_at DESC
     """), {"ids": example_ids}).mappings().all()

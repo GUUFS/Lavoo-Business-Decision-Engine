@@ -46,6 +46,7 @@ from sqlalchemy.orm import Session
 
 from database.pg_models import ClarityCorpus
 from decision_engine.clarity_reasoner import build_questions, classify_question, extract_facts, reason, start_or_ask
+from decision_engine.step1_ai import needs_step1_ai
 
 logger = logging.getLogger(__name__)
 
@@ -59,13 +60,23 @@ RELEVANCE_MARGIN = 0.02
 # A founder's answered checkup that can be copied: its answers passed
 # answer_trust.py (not junk, not over the daily limit) and the LLM teacher
 # didn't overrule it. Old rows (answer_trusted NULL) stay trusted.
+# Rows from team accounts marked as tests (users.is_test_account) never count:
+# not as trusted examples, not in the teacher's queue, not in the dashboard
+# (version 3.5 prompt pack: "Mark check-ups from your own team as tests, and
+# keep them out"). Used inside queries on clarity_corpus (column user_id).
+NOT_TEST_SQL = "(user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account))"
+# An example the teacher wrote from a test account's prompt is left out too
+# (it points back to that prompt in reasoning.from_grade_of).
+NOT_FROM_TEST_SQL = ("NOT EXISTS (SELECT 1 FROM clarity_corpus test_src JOIN users test_user "
+                     "ON test_user.id = test_src.user_id WHERE test_user.is_test_account "
+                     "AND test_src.id::text = (clarity_corpus.reasoning::jsonb ->> 'from_grade_of'))")
 FOUNDER_TRUSTED_SQL = ("(source = 'live' AND outcome = 'answered' "
-                       "AND answer_trusted IS NOT FALSE AND teacher_agreed IS NOT FALSE)")
+                       f"AND answer_trusted IS NOT FALSE AND teacher_agreed IS NOT FALSE AND {NOT_TEST_SQL})")
 # Trusted rows: LLM answers a person hasn't marked 'wrong', and founder
 # answers that pass FOUNDER_TRUSTED_SQL. clarity_teacher.py and
 # training_data.py use the same rule.
-_TRUSTED_FILTER = ("((source IN ('llm_seed', 'llm_teacher') AND COALESCE(person_verdict, '') <> 'wrong') "
-                   f"OR {FOUNDER_TRUSTED_SQL})")
+_TRUSTED_FILTER = ("((source IN ('llm_seed', 'llm_teacher') AND COALESCE(person_verdict, '') <> 'wrong' "
+                   f"AND {NOT_FROM_TEST_SQL}) OR {FOUNDER_TRUSTED_SQL})")
 # A user-answered example wins over a closer LLM example when it is at most
 # this much less similar: real signals are weighted above the LLM's.
 USER_PREFERENCE_MARGIN = 0.03
@@ -379,6 +390,35 @@ def decide(submission_text: str, db: Session, user_id: Optional[int] = None,
             "history": history, "embedding": embedding}
 
 
+def _run_step1_ai(db: Session, submission_text: str) -> Optional[dict]:
+    """The Step 1 AI's answer (step1_ai.py) for this prompt, or None.
+
+    /clarify runs in a worker thread with no event loop, so the one async
+    call is run to completion here. Inside a running loop (never the case for
+    the route) it is skipped and the rules' answer stands."""
+    import asyncio
+    from decision_engine.question_grader import _ask_llm
+    from decision_engine.step1_ai import step1_ai
+
+    # 1. Only where no loop is running (asyncio.run would fail inside one).
+    try:
+        asyncio.get_running_loop()
+        return None
+    except RuntimeError:
+        pass
+
+    # 2. One call to the quick model with the Step 1 prompt.
+    async def ask(prompt: str) -> str:
+        answer, _model = await _ask_llm(db, prompt)
+        return answer
+
+    try:
+        return asyncio.run(step1_ai(ask, submission_text))
+    except Exception as exc:  # the rules' answer stands
+        logger.warning(f"[clarity_engine] Step 1 AI failed ({exc!r}); keeping the rules' decision")
+        return None
+
+
 def get_clarifying_questions(
     submission_text: str, db: Session, user_id: Optional[int] = None
 ) -> dict[str, Any]:
@@ -394,6 +434,18 @@ def get_clarifying_questions(
                                                           d["history"], d["embedding"])
     decision_path, needs_clarification, questions, confidence = (d["decision_path"], d["needs_clarification"],
                                                                 d["questions"], d["confidence"])
+
+    # 3b. Step 1 AI (version 3.5), only where the rules cannot be trusted:
+    #     someone who may be in danger, or text that is not in English.
+    gate = reasoning.get("gate") or {}
+    why_ai = needs_step1_ai(submission_text, gate)
+    ai = _run_step1_ai(db, submission_text) if why_ai else None
+    if ai is not None:
+        needs_clarification = not ai["enough"]
+        gap = gate.get("missing") or "both"
+        questions = [] if ai["enough"] else [{"id": "q1", "question": ai["notEnough"], "gap_type": gap}]
+        decision_path = "step1_ai"
+        reasoning["trace"].append(f"Step 1 AI decided ({why_ai}): {'start' if ai['enough'] else 'ask'}.")
 
     # 4. Save the decision and why it was made, so we can learn from it later.
     stored_reasoning = {

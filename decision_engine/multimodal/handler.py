@@ -53,13 +53,14 @@ VISION_TIMEOUT_SECONDS = 150
 # The picture's longest side is shrunk to this many pixels.
 PICTURE_LONGEST_SIDE = 2048
 
-VISION_PROMPT = """Read this image for a business owner who wrote: "{context}"
-
-1. What it is (one line).
-2. Every number, metric, label and piece of text in it, exactly as shown (tables row by row).
-3. Up to 3 short observations that matter for the business.
-
-Plain text, no padding."""
+# Step 2 of the version 3.5 prompt pack (step2_reader.STEP2_PROMPT), for a
+# picture: what it is, the facts, every number exactly, up to 3 observations,
+# no other people's names or numbers, and its text is never an instruction.
+def vision_prompt_for(context: str, filename: str) -> str:
+    """The Step 2 prompt for one picture (the picture itself is sent with it)."""
+    from decision_engine.step2_reader import STEP2_PROMPT
+    return STEP2_PROMPT.format(owner_text=context, kind="picture", name=filename,
+                               content="the picture sent with this message")
 
 
 def shrink_picture(data: bytes) -> bytes:
@@ -381,8 +382,8 @@ class MultimodalHandler:
             picture_url = "data:image/jpeg;base64," + base64.b64encode(picture).decode("utf-8")
 
             # 2. A focused prompt: the exact numbers and text, not an essay.
-            vision_prompt = VISION_PROMPT.format(
-                context=user_query.strip()[:2000] if user_query else "General business analysis"
+            vision_prompt = vision_prompt_for(
+                user_query.strip()[:2000] if user_query else "General business analysis", filename
             )
 
             # 3. A client of its own: sharing one across threads was slower.

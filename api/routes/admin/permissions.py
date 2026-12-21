@@ -26,6 +26,10 @@ class SetPartnerRequest(BaseModel):
     is_partner: bool
 
 
+class SetTestAccountRequest(BaseModel):
+    is_test_account: bool
+
+
 @router.get("")
 def get_users_for_permissions(
     limit: int = 10,
@@ -58,6 +62,9 @@ def get_users_for_permissions(
         query = query.filter(User.is_staff.is_(True))
     elif role == "partner":
         query = query.filter(User.is_partner.is_(True))
+    elif role == "test":
+        # Team accounts marked as tests (kept out of the micromodel's examples and counts).
+        query = query.filter(User.is_test_account.is_(True))
     elif role in ASSIGNABLE_ROLES:
         query = query.filter(User.role == role)
 
@@ -84,6 +91,7 @@ def get_users_for_permissions(
             "is_admin": user.is_admin,
             "is_staff": bool(user.is_staff),
             "is_partner": bool(user.is_partner),
+            "is_test_account": bool(getattr(user, "is_test_account", False)),
             "partner_since": user.partner_since.isoformat() if user.partner_since else None,
             "partner_premium_until": user.partner_premium_until.isoformat() if user.partner_premium_until else None,
             "is_active": user.is_active,
@@ -269,5 +277,35 @@ def set_user_partner(
         "is_partner": bool(user.is_partner),
         "partner_since": user.partner_since.isoformat() if user.partner_since else None,
         "partner_premium_until": user.partner_premium_until.isoformat() if user.partner_premium_until else None,
+        "user_id": user.id,
+    }
+
+
+@router.patch("/{user_id}/test-account")
+def set_user_test_account(
+    user_id: int,
+    request: SetTestAccountRequest,
+    current_user: User = Depends(admin_required),
+    db: Session = Depends(get_db),
+):
+    """
+    Mark or unmark a team member's account as a test account (version 3.5
+    prompt pack). Its check-ups and prompts stay saved, but are kept out of
+    the micromodel's trusted examples, the teacher's queue, the training
+    data and the micromodel dashboard counts (clarity_engine.NOT_TEST_SQL).
+    Admins may mark their own account: team accounts are the point of it.
+    """
+    # 1. The account.
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    # 2. Set the mark and save.
+    user.is_test_account = request.is_test_account
+    db.commit()
+    # 3. Say what changed.
+    return {
+        "status": "success",
+        "message": f"{user.name} is {'now' if request.is_test_account else 'no longer'} a test account",
+        "is_test_account": user.is_test_account,
         "user_id": user.id,
     }

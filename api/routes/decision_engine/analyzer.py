@@ -939,9 +939,11 @@ def _uploads_key(uploads: List[tuple]) -> tuple:
     return tuple(sorted((name, len(data)) for data, name, _kind in uploads))
 
 
-async def _read_uploads(business_goal: str, uploads: List[tuple], on_progress=None) -> str:
+async def _read_uploads(business_goal: str, uploads: List[tuple], on_progress=None, raw: bool = False):
     """
     Read every uploaded file and return the goal with what they say added.
+    With raw=True, return each file's (kind, result) instead, for Step 2 of
+    the version 3.5 prompts (step2_reader.step2_notes).
 
     All files are read at the same time in FILE_READERS. A picture gets up to
     3 tries (PICTURE_TRIES); a file that still cannot be read is listed as
@@ -1026,6 +1028,9 @@ async def _read_uploads(business_goal: str, uploads: List[tuple], on_progress=No
 
     # 1. Every file at the same time; gather keeps the order they were sent in.
     results = await asyncio.gather(*(_read_one(data, name, kind) for data, name, kind in uploads))
+    # Version 3.5: Step 2 writes the notes from these (OWNER NOTES).
+    if raw:
+        return list(results)
 
     # 2. Put what was found together (unreadable files named, not dropped).
     found = {"images": [], "documents": []}
@@ -1249,6 +1254,9 @@ async def analyze_business_goal_stream(
             if link_task and not uploads:
                 await _progress_callback(5, "Reading your page")
             goal = business_goal
+            file_results = []
+            from decision_engine.step2_reader import quick_model_ask, step2_notes, use_v35
+            v35 = use_v35()
             if uploads:
                 await _progress_callback(5, f"Reading your {len(uploads)} file{'s' if len(uploads) != 1 else ''}")
 
@@ -1256,7 +1264,11 @@ async def analyze_business_goal_stream(
                     """One more file read: show it (5% to 15% while reading)."""
                     await _progress_callback(5 + (10 * done) // total, f"Read {done} of {total} file{'s' if total != 1 else ''}")
 
-                goal = await _read_uploads(business_goal, uploads, on_progress=_file_read)
+                if v35:
+                    # Version 3.5: keep each file's result; Step 2 writes the notes below.
+                    file_results = await _read_uploads(business_goal, uploads, on_progress=_file_read, raw=True)
+                else:
+                    goal = await _read_uploads(business_goal, uploads, on_progress=_file_read)
                 if not goal.strip():
                     raise ValueError("Could not read anything from the uploaded files. Please add a short description.")
 
@@ -1266,12 +1278,20 @@ async def analyze_business_goal_stream(
             #    (not saved as their goal), with what it was based on.
             from decision_engine.founder_context import build_founder_context
             founder_context = build_founder_context(db, user_id, _has_answers(clarifications))
-            # The page's text goes to the analyzer on its own (OWNER NOTES:
-            # "Read from their link or files"); the older pipeline adds it to
-            # the extra notes itself.
-            notes = link_notes(found_link)
-
             analyzer = create_analyzer(db)
+            could_not_read = ""
+            if v35:
+                # Version 3.5, Step 2: one quick read of the page and of each file,
+                # all at once, into OWNER NOTES ("Read from their link or files",
+                # "Could not be read"). Their own words stay their goal.
+                if found_link or file_results:
+                    await _progress_callback(15, "Reading what you added")
+                notes, could_not_read = await step2_notes(quick_model_ask(analyzer), business_goal,
+                                                          found_link, file_results)
+            else:
+                # The older pipeline adds the page's text to the extra notes itself.
+                notes = link_notes(found_link)
+
             result = await analyzer.analyze(
                 user_query=goal,
                 user_id=user_id,
@@ -1281,6 +1301,7 @@ async def analyze_business_goal_stream(
                 based_on=based_on_line(found_link, len(uploads)),
                 tap_answers=tap_answers,
                 link_text=notes or "",
+                could_not_read=could_not_read,
             )
             _raw_stacks = result["data"].get("recommended_tool_stacks", [])
             _bottleneck_title = result["data"].get("primary_bottleneck", {}).get("title", "")

@@ -225,7 +225,8 @@ class AgenticAnalyzer:
 
     async def analyze(self, user_query: str, user_id: int, progress_callback=None, founder_context: str = "",
                       preview_callback=None, based_on: str | None = None,
-                      tap_answers: Optional[Dict[str, Any]] = None, link_text: str = "") -> Dict[str, Any]:
+                      tap_answers: Optional[Dict[str, Any]] = None, link_text: str = "",
+                      could_not_read: str = "") -> Dict[str, Any]:
         """
         Main analysis pipeline — orchestrates all agents.
 
@@ -247,7 +248,10 @@ class AgenticAnalyzer:
                 Saved with the analysis and returned with it.
             tap_answers: the three tap questions ({"running", "team",
                 "customers"}), as shown on screen; None when skipped.
-            link_text: what was read from their link (OWNER NOTES).
+            link_text: what was read from their link and files (OWNER NOTES,
+                written by Step 2, step2_reader.py).
+            could_not_read: the link or file names that could not be opened
+                (OWNER NOTES "Could not be read"), so nothing is guessed.
 
         Version 3.5 of the prompt pack runs by default (checkup_v35.py).
         Setting LAVOO_CHECKUP_PROMPTS=3.4 runs the older pipeline below,
@@ -270,7 +274,8 @@ class AgenticAnalyzer:
         if os.getenv("LAVOO_CHECKUP_PROMPTS", "3.5").strip() != "3.4":
             return await self._analyze_v35(
                 user_query=user_query, user_id=user_id, emit=_emit, preview_callback=preview_callback,
-                based_on=based_on, tap_answers=tap_answers, link_text=link_text, start_time=start_time,
+                based_on=based_on, tap_answers=tap_answers, link_text=link_text,
+                could_not_read=could_not_read, start_time=start_time,
             )
         # The older pipeline also reads the link text from the extra notes.
         if link_text:
@@ -484,7 +489,7 @@ class AgenticAnalyzer:
 
     async def _analyze_v35(self, *, user_query: str, user_id: Optional[int], emit, preview_callback,
                            based_on: Optional[str], tap_answers: Optional[Dict[str, Any]], link_text: str,
-                           start_time: datetime) -> Dict[str, Any]:
+                           start_time: datetime, could_not_read: str = "") -> Dict[str, Any]:
         """The check-up with the version 3.5 prompts: Steps 1b, 3 to 9 and 6b.
         Saves the new result ("checkup") and fills the older fields from it,
         so Missions, reports and older screens keep working."""
@@ -505,7 +510,8 @@ class AgenticAnalyzer:
                 logger.warning(f"[checkup_v35] owner location lookup failed: {e}")
                 self.db.rollback()
             past = past_checkups_v35(self.db, user_id)
-        notes = owner_notes(tap_answers, owner_location, read_text=link_text, past_checkups=past)
+        notes = owner_notes(tap_answers, owner_location, read_text=link_text,
+                            could_not_read=could_not_read, past_checkups=past)
 
         # 2. Catalog lookups for Step 8 (synchronous; Step 8 runs them in a thread).
         def _find_tools(job: str) -> list:
