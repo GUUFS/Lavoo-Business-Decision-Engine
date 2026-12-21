@@ -358,8 +358,29 @@ class AgenticAnalyzer:
                     recommendation_mode=recommendation_mode,
                 )
 
-            roadmap_result, automation_stack_result = await asyncio.gather(
-                self._stage4_roadmap_and_motivation(stage_query, action_plans_result), _tools_then_stacks(),
+            async def _stage6b_checkup_insight(past_insights_list: list) -> Optional[Dict[str, Any]]:
+                """Step 6b: NVIDIA second-opinion Voo's Insight running in parallel with Stage 4."""
+                if self.db is None:
+                    return None
+                from decision_engine.voo_checkup_insight import generate_checkup_voo_insight
+                return await asyncio.to_thread(
+                    generate_checkup_voo_insight,
+                    owner_text=user_query,
+                    primary_result=primary_result,
+                    secondary_result=secondary_result,
+                    action_plans_result=action_plans_result,
+                    past_insights=past_insights_list,
+                )
+
+            past_voo_insights: list = []
+            if self.db is not None and user_id is not None:
+                from decision_engine.voo_checkup_insight import fetch_recent_checkup_insights
+                past_voo_insights = fetch_recent_checkup_insights(self.db, user_id, limit=3)
+
+            roadmap_result, automation_stack_result, checkup_insight_result = await asyncio.gather(
+                self._stage4_roadmap_and_motivation(stage_query, action_plans_result),
+                _tools_then_stacks(),
+                _stage6b_checkup_insight(past_voo_insights),
             )
             await _emit(92, "Roadmap complete")
 
@@ -415,6 +436,7 @@ class AgenticAnalyzer:
                 confidence_score=confidence_score,
                 recommendation_mode=recommendation_mode,
                 based_on=based_on,
+                checkup_insight_result=checkup_insight_result,
             )
 
             response = self._format_for_frontend(
@@ -426,6 +448,7 @@ class AgenticAnalyzer:
                 automation_stack_result=automation_stack_result,
                 roadmap_result=roadmap_result,
                 recommendation_mode=recommendation_mode,
+                checkup_insight_result=checkup_insight_result,
             )
             response["data"]["based_on"] = based_on
 
@@ -2537,6 +2560,7 @@ OUTPUT FORMAT (JSON only, no markdown):
         confidence_score: int,
         recommendation_mode: str = "automation_stack",
         based_on: str | None = None,
+        checkup_insight_result: Optional[Dict[str, Any]] = None,
     ) -> int:
         """Persist analysis results to the database (based_on: the "Based on: ..." line)."""
         from database.pg_models import BusinessAnalysis
@@ -2586,6 +2610,9 @@ OUTPUT FORMAT (JSON only, no markdown):
                 recommendation_mode=recommendation_mode,
                 single_tool_recommendation=single_tool_recommendation,
                 based_on=based_on,
+                voo_insight=(checkup_insight_result or {}).get("vooInsight"),
+                voo_insight_line=(checkup_insight_result or {}).get("vooInsightLine"),
+                voo_insight_type=(checkup_insight_result or {}).get("insight_type"),
             )
 
             self.db.add(analysis)
@@ -2614,6 +2641,7 @@ OUTPUT FORMAT (JSON only, no markdown):
         automation_stack_result: Dict,
         roadmap_result: Dict,
         recommendation_mode: str = "automation_stack",
+        checkup_insight_result: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Format analysis results for the frontend result page."""
         return {
@@ -2636,6 +2664,9 @@ OUTPUT FORMAT (JSON only, no markdown):
                 "execution_roadmap": roadmap_result["execution_roadmap"],
                 "exclusions_note": action_plans_result["exclusions_note"],
                 "motivational_quote": roadmap_result["motivational_quote"],
+                "voo_insight": (checkup_insight_result or {}).get("vooInsight"),
+                "voo_insight_line": (checkup_insight_result or {}).get("vooInsightLine"),
+                "voo_insight_type": (checkup_insight_result or {}).get("insight_type"),
                 "created_at": datetime.now().isoformat(),
                 "ai_model": self.model,
             },

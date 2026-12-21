@@ -1102,8 +1102,22 @@ async def run_scheduled_voo_bot_job():
     """
     Runs every 60 seconds in the background inside FastAPI.
     Checks for question discussions where voo_status == 'scheduled' and voo_scheduled_for <= now.
-    Generates intelligent follow-up via xAI Grok and posts as Voo (System Bot).
+    Generates intelligent follow-up via Voo and posts as Voo (System Bot).
     """
+    await asyncio.sleep(12)
+    try:
+        from database.pg_connections import SessionLocal
+        from api.routes.community.community import recover_skipped_voo_posts
+        raw_ids = os.getenv("VOO_RECOVERY_POST_IDS", "244")
+        target_ids = [int(tok.strip()) for tok in raw_ids.split(",") if tok.strip().isdigit()]
+        if target_ids:
+            with SessionLocal() as db:
+                recovered = await recover_skipped_voo_posts(db=db, post_ids=target_ids)
+                if recovered:
+                    logger.info("[voo-bot-job] Startup recovery posted Voo's Angle for posts: %s", recovered)
+    except Exception as exc:
+        logger.warning("[voo-bot-job] Startup recovery check error: %s", exc)
+
     while True:
         await asyncio.sleep(60)
         try:
@@ -1423,8 +1437,11 @@ def run_heavy_schema_migrations():
             try:
                 db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS recommendation_mode VARCHAR"))
                 db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS single_tool_recommendation JSON"))
+                db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight TEXT"))
+                db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_line TEXT"))
+                db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_type VARCHAR(40)"))
             except Exception as e:
-                logger.warning(f"Failed to add recommendation mode columns: {e}")
+                logger.warning(f"Failed to add recommendation mode / voo_insight columns: {e}")
 
             try:
                 db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS flutterwave_card_token VARCHAR(500)"))
@@ -1857,6 +1874,11 @@ def run_heavy_schema_migrations():
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS spice_count INTEGER DEFAULT 0",
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS quoted_discussion_id INTEGER REFERENCES community_discussions(id) ON DELETE SET NULL",
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS ai_takeaways JSON",
+            "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS direct_answer TEXT",
+            "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS warnings JSON",
+            "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS lesson TEXT",
+            "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS cta VARCHAR(60)",
+            "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS based_on JSON",
             "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS show_mission_comments_in_community BOOLEAN DEFAULT FALSE",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS pinned_profile_post_ids JSON DEFAULT '[]'",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS hide_public_metrics BOOLEAN DEFAULT FALSE",
@@ -1921,9 +1943,9 @@ def run_heavy_schema_migrations():
         for stmt in index_statements:
             try:
                 db2.execute(text(stmt))
+                db2.commit()
             except Exception:
-                pass
-        db2.commit()
+                db2.rollback()
 
         # Seed default curated builder insights if table is empty or missing regions
         try:
@@ -2167,6 +2189,23 @@ async def startup_event():
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS idx_voo_studies_lookup ON voo_mission_studies(user_id, analysis_id, step_day, updated_at DESC)"))
                 _sync_db.execute(text("CREATE INDEX IF NOT EXISTS idx_voo_studies_hash ON voo_mission_studies(evidence_hash)"))
                 _sync_db.commit()
+                for _ddl in (
+                    "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS direct_answer TEXT",
+                    "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS obvious_answer TEXT",
+                    "ALTER TABLE voo_angle_log ADD COLUMN IF NOT EXISTS warnings JSON",
+                    "ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight TEXT",
+                    "ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_line TEXT",
+                    "ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_type VARCHAR(40)",
+                    "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS lesson TEXT",
+                    "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS cta VARCHAR(60)",
+                    "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS based_on JSON",
+                ):
+                    try:
+                        _sync_db.execute(text(_ddl))
+                        _sync_db.commit()
+                    except Exception as _col_err:
+                        _sync_db.rollback()
+                        logger.warning(f"Voo v2 column migration note: {_col_err}")
                 logger.info("✓ Schema columns ensured (background)")
             except Exception as _e:
                 logger.warning(f"Schema column migration warning (non-fatal): {_e}")
