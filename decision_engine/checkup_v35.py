@@ -34,6 +34,15 @@ import os
 import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from decision_engine.write_for_me import cap_write_tags, write_tag
+
+# Two safe things to stop, used only when fewer than two come back, so
+# "Stop doing" always shows two or three (prototype v34, diagnose.js).
+STOP_BACKUP = (
+    {"title": "Hold off on new ideas.", "body": "Finish the first Mission before you start anything else."},
+    {"title": "Hold off on new spending.", "body": "Find out what is really wrong before you pay to fix it."},
+)
+
 logger = logging.getLogger(__name__)
 
 # Models (document, "Which AI we use"): thinking mode for Steps 4 and 6,
@@ -710,6 +719,7 @@ FOR EACH MISSION
   Together the steps must produce exactly what "done" says, and the last step completes it.
 "wait": only if this Mission has "waits_for". Say what comes back and which Mission uses it, in 1 or 2 short sentences: "Answers come back over the next few days. You will use them in Mission 3." Otherwise an empty string.
 "jobs": the jobs in this Mission where software would truly help, in the order they happen. 0 to 3. Each is a short plain phrase, such as "collect answers from customers" or "keep a list of replies". Use an empty list when a pen, a phone call or their own judgement is enough. Do not name products here.
+"write": Only if the main thing this Mission makes is words the owner will send or use: {{"kind": "message" or "post" or "guide" or "script", "what": "what to write, under 16 words"}}. Otherwise null. At most 3 Missions in the plan have one.
 
 RULES
 - Do not name any software in "t" or "how", unless the owner said they already use it.
@@ -726,7 +736,7 @@ EXAMPLE OF ONE GOOD MISSION (from a different business; copy the style, not the 
 {{"n": 1, "why": "A useful conversation starts with the right people. Choose customers who came to you through referrals.", "bites": [{{"t": "List the last 10 people who came to you through a referral.", "how": "Names only for now. Scroll back through your chats, invoices or bank app."}}, {{"t": "Next to each name on your referral list, add how to reach them and what they bought.", "how": "A phone number or handle is enough. One line each."}}, {{"t": "Star the three referral customers you know best.", "how": "Pick people who will be honest with you, not only the friendliest."}}], "wait": "", "jobs": []}}
 
 OUTPUT (JSON only, no markdown): one entry for each Mission in this stage.
-{{"missions": [{{"n": {numbers[0]}, "why": "", "bites": [{{"t": "", "how": ""}}], "wait": "", "jobs": []}}]}}"""
+{{"missions": [{{"n": {numbers[0]}, "why": "", "bites": [{{"t": "", "how": ""}}], "wait": "", "jobs": [], "write": null}}]}}"""
         # 3. Ask, and keep only this stage's Missions, matched by number.
         data = await self._ask(prompt, max_tokens=2500)
         got = {int(m.get("n")): m for m in (data.get("missions") or [])
@@ -736,8 +746,10 @@ OUTPUT (JSON only, no markdown): one entry for each Mission in this stage.
             m = got.get(n) or {}
             bites = [{"t": _s(b.get("t")), "how": _s(b.get("how"))} for b in (m.get("bites") or [])
                      if isinstance(b, dict) and _s(b.get("t"))][:4]
+            # A writing job ("Write it for me") is kept only if its kind is known.
             out.append({"n": n, "why": _s(m.get("why")), "bites": bites, "wait": _s(m.get("wait")),
-                        "jobs": [_s(j) for j in (m.get("jobs") or []) if _s(j)][:3]})
+                        "jobs": [_s(j) for j in (m.get("jobs") or []) if _s(j)][:3],
+                        "write": write_tag(m.get("write"))})
         return out
 
     # ---- Step 8 -----------------------------------------------------------
@@ -1171,7 +1183,7 @@ OUTPUT (JSON only, no markdown): one entry for each field, using the same path.
             "missions": [{"n": o["n"], "short": _s(o.get("short")), "title": _s(o.get("title")),
                           "done": _s(o.get("done")), "waits_for": _s(o.get("waits_for")),
                           "used_in": o.get("used_in"), "why": "", "bites": [], "wait": "", "jobs": [],
-                          "tools": [], "auto": ""} for o in s6["outline"]],
+                          "tools": [], "auto": "", "write": None} for o in s6["outline"]],
             "kind": s4["kind"], "about": s4["about"], "market": self.market,
             "signal_topics": s4["signal_topics"], "notes": s4.get("notes") or {},
             "prompt_version": "3.5",
@@ -1191,7 +1203,9 @@ OUTPUT (JSON only, no markdown): one entry for each field, using the same path.
                 raise res
             for written in res:
                 m = c["missions"][written["n"] - 1]
-                m.update({k: written[k] for k in ("why", "bites", "wait", "jobs")})
+                m.update({k: written[k] for k in ("why", "bites", "wait", "jobs", "write")})
+        # At most three Missions in the plan keep a writing job (the first three).
+        cap_write_tags(c["missions"])
         c["vooInsight"] = c["vooInsightLine"] = None
         if isinstance(insight, dict):
             c["vooInsight"], c["vooInsightLine"] = insight.get("vooInsight"), insight.get("vooInsightLine")
@@ -1202,6 +1216,12 @@ OUTPUT (JSON only, no markdown): one entry for each field, using the same path.
         # 6. Step 9: check and repair.
         await emit(88, "Checking everything fits")
         await self.step9_check_and_repair(c)
+        # 7. Always two or three things to stop: if fewer survived, safe general
+        #    ones make it two (prototype v34 STOP_BACKUP).
+        c["stop"] = [s for s in c["stop"] if _s(s.get("title")) and _s(s.get("body"))][:3]
+        for backup in STOP_BACKUP:
+            if len(c["stop"]) < 2:
+                c["stop"].append(dict(backup))
         c["checks"] = self.report
         return c
 
