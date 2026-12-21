@@ -219,6 +219,24 @@ def test_question_check_urls_and_distress_care_bypass_plan_limits():
         content="Read our guide at https://example.com/guide?ref=lavoo&step=2 for details.",
     ) is False
 
+    # Rhetorical '?' inside an explicit Reflection / Shared win / What worked must NOT
+    # misclassify the post as a question (which would hide Voo's Summary)
+    assert community_routes._is_question_discussion(
+        post_type="reflection",
+        title="Building with Lavoo is really nice",
+        content="I completed my missions within 7 days and guess what? In 7 days my business grew.",
+    ) is False
+    assert community_routes._is_question_discussion(
+        post_type="reflection",
+        title="AI can do more of the work now",
+        content="But can it choose the right work? The hard part is deciding what needs attention.",
+    ) is False
+    assert community_routes._is_question_discussion(
+        post_type="general",
+        title="Weekly celebration",
+        content="Guess what? We hit our first 10 customers.",
+    ) is False
+
     # Rhetorical headline rejected by classifier -> _process_single_voo_reply skips without calling Angle
     factory = _make_memory_session_factory()
     db = factory()

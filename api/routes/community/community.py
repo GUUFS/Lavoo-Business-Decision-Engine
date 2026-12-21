@@ -138,12 +138,29 @@ def _is_question_discussion(post_type: str = "", title: str = "", content: str =
     if p_type in ("questions", "question", "ask-the-community", "decision-help", "ask", "help", "inquiry", "advice", "poll", "polls"):
         return True
 
+    # Explicit non-question sharing categories receive Voo's Summary rather than
+    # getting reclassified by rhetorical question marks (e.g. "guess what?").
+    # Tagging @voo explicitly still triggers Voo's Angle via `is_voo_tagged`.
+    if p_type in (
+        "reflection", "reflections", "mission_reflection",
+        "shared-wins", "shared_win", "shared win", "win",
+        "what-worked", "what_worked", "what worked",
+        "tool-recommendations", "tool_recommendation", "tool recommendation",
+        "collaboration-offers", "collaboration", "collaborations",
+        "resources", "resource",
+    ):
+        return False
+
     # Strip query strings inside URLs so "?utm_source=..." never triggers question detection.
     t_no_url = re.sub(r"https?://\S+", "", title or "").strip().lower()
     c_no_url = re.sub(r"https?://\S+", "", content or "").strip().lower()
 
+    # Ignore rhetorical "guess what?" / "you know what?" filler before '?' detection
+    t_q = re.sub(r"\b(?:guess|know)\s+what\?", "", t_no_url)
+    c_q = re.sub(r"\b(?:guess|know)\s+what\?", "", c_no_url)
+
     # 1. Explicit question mark in title or content (outside links)
-    if "?" in t_no_url or "?" in c_no_url:
+    if "?" in t_q or "?" in c_q:
         return True
 
     t = t_no_url
@@ -1648,6 +1665,53 @@ async def recover_skipped_voo_posts(db: Session, post_ids: Sequence[int]) -> Lis
     return recovered
 
 
+async def recover_missing_voo_summaries(db: Session, post_ids: Sequence[int]) -> List[int]:
+    """
+    Idempotently generate Voo's Summary (`ai_takeaways`) for eligible non-question posts
+    whose summary was skipped by an earlier classifier false-positive.
+    """
+    recovered: List[int] = []
+    if not post_ids:
+        return recovered
+
+    for pid in post_ids:
+        try:
+            d = db.query(CommunityDiscussion).filter_by(id=int(pid)).first()
+            if not d:
+                continue
+            if isinstance(d.ai_takeaways, list) and len(d.ai_takeaways) > 0:
+                if d.voo_status == "skipped" and d.voo_reply_id is None:
+                    d.voo_status = "untracked"
+                    db.commit()
+                    await delete_cached(f"community:public_post:{d.id}")
+                    await delete_cached("community:discussions:*")
+                continue
+
+            post_type_val = getattr(d, "post_type", None) or getattr(d, "type", "") or ""
+            if _is_question_discussion(post_type=post_type_val, title=d.title or "", content=d.content or ""):
+                continue
+
+            author_user = db.query(User).filter_by(id=d.user_id).first() if d.user_id else None
+            if not author_user:
+                continue
+            is_eligible, _ = check_voo_summary_eligibility(author_user, db)
+            if not is_eligible:
+                continue
+
+            takeaways = await asyncio.to_thread(_generate_takeaways_sync, d.id, True)
+            if takeaways:
+                recovered.append(d.id)
+                await delete_cached(f"community:public_post:{d.id}")
+                await delete_cached("community:discussions:*")
+        except Exception as exc:
+            logger.warning(f"[voo-summary-recovery] Failed for discussion {pid}: {exc}")
+            try:
+                db.rollback()
+            except Exception:
+                pass
+    return recovered
+
+
 def _fast_voo_angle_worker_sync(discussion_id: int) -> bool:
     with SessionLocal() as db:
         d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
@@ -2128,6 +2192,8 @@ def generate_ai_takeaways_for_discussion(discussion_id: int, db: Session, force:
         if takeaways is not None:
             try:
                 d.ai_takeaways = takeaways
+                if len(takeaways) > 0 and d.voo_status == "skipped" and d.voo_reply_id is None:
+                    d.voo_status = "untracked"
                 db.add(d)
                 db.commit()
                 db.refresh(d)
@@ -2139,6 +2205,8 @@ def generate_ai_takeaways_for_discussion(discussion_id: int, db: Session, force:
                     fresh_d = fresh_db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
                     if fresh_d:
                         fresh_d.ai_takeaways = takeaways
+                        if len(takeaways) > 0 and fresh_d.voo_status == "skipped" and fresh_d.voo_reply_id is None:
+                            fresh_d.voo_status = "untracked"
                         fresh_db.add(fresh_d)
                         fresh_db.commit()
                         return takeaways
@@ -2148,15 +2216,23 @@ def generate_ai_takeaways_for_discussion(discussion_id: int, db: Session, force:
     return None
 
 
-def _async_generate_takeaways_worker(discussion_id: int, force: bool = False):
-    """
-    Background worker that runs after FastAPI HTTP response is sent.
-    """
+def _generate_takeaways_sync(discussion_id: int, force: bool = False) -> Optional[List[str]]:
     db = SessionLocal()
     try:
-        generate_ai_takeaways_for_discussion(discussion_id, db, force=force)
+        return generate_ai_takeaways_for_discussion(discussion_id, db, force=force)
     finally:
         db.close()
+
+
+async def _async_generate_takeaways_worker(discussion_id: int, force: bool = False):
+    """
+    Background worker that runs after FastAPI HTTP response is sent.
+    Offloads blocking LLM/DB work from the event loop and invalidates stale feed caches.
+    """
+    takeaways = await asyncio.to_thread(_generate_takeaways_sync, discussion_id, force)
+    if takeaways is not None:
+        await delete_cached(f"community:public_post:{discussion_id}")
+        await delete_cached("community:discussions:*")
 
 
 def _log_activity(db: Session, user_id: int, action_type: str, target_id: Optional[int] = None, target_type: Optional[str] = None, target_name: Optional[str] = None):
