@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from decision_engine.text_cleanup import as_bool
 
 LENSES: Tuple[str, ...] = (
     "assumption",
@@ -527,7 +528,8 @@ def check_followup(
         return CheckResult(must=['Return a string "answer" field.'])
 
     decline_reason = str(data.get("decline_reason") or "none").strip().lower()
-    is_care = bool(data.get("care", False))
+    # Read strictly: the text "false" must count as no.
+    is_care = as_bool(data.get("care", False))
 
     if not data.get("respond"):
         if is_explicit_voo_question and reply_type == "off_topic":
