@@ -166,6 +166,28 @@ def _has_answers(clarifications_raw) -> bool:
     return False
 
 
+# The three tap questions and the answers the page offers (prompt pack 3.5,
+# Step 1b and Part 8). Anything else is dropped, so OWNER NOTES only ever
+# holds an answer exactly as shown on screen.
+TAP_CHOICES = {
+    "running": ("Not started yet", "Under 1 year", "1 to 3 years", "Over 3 years"),
+    "team": ("Just me", "Me and 1 to 3 people", "A team of 4 or more"),
+    "customers": ("Nigeria", "United Kingdom", "United States", "Another country", "More than one country"),
+}
+
+
+def _clean_tap_answers(raw) -> Optional[Dict[str, str]]:
+    """The tap answers the page sent, kept only when they are one of the
+    offered choices. None when nothing valid was sent (skipped)."""
+    # 1. Only a dict of the three questions counts.
+    if not isinstance(raw, dict):
+        return None
+    # 2. Keep each answer that matches a choice on screen.
+    out = {key: str(raw.get(key)).strip() for key, choices in TAP_CHOICES.items()
+           if str(raw.get(key) or "").strip() in choices}
+    return out or None
+
+
 def parse_json_field(field_value, default=None):
     """Safely parse JSON field from database."""
     if field_value is None:
@@ -220,6 +242,8 @@ def format_analysis_for_frontend(analysis: BusinessAnalysis) -> Dict[str, Any]:
         "voo_insight": getattr(analysis, "voo_insight", None),
         "voo_insight_line": getattr(analysis, "voo_insight_line", None),
         "voo_insight_type": getattr(analysis, "voo_insight_type", None),
+        # The version 3.5 check-up (stages and seven Missions); None for older ones.
+        "checkup": parse_json_field(getattr(analysis, "checkup", None), None),
         # "Based on: what you told us and your page (...)" (empty before Dec 2026)
         "based_on": getattr(analysis, "based_on", None),
         # Recommendation mode (single tool vs automation stack)
@@ -1079,6 +1103,7 @@ async def analyze_business_goal_stream(
     business_link = None
     clarifications = None
     clarity_corpus_id = None
+    tap_answers = None
 
     try:
         if "application/json" in content_type:
@@ -1087,6 +1112,7 @@ async def analyze_business_goal_stream(
             business_link = body.get("business_link")
             clarifications = body.get("clarifications")
             clarity_corpus_id = body.get("clarity_corpus_id")
+            tap_answers = _clean_tap_answers(body.get("tap_answers"))
         elif "multipart/form-data" in content_type:
             form_data = await request.form()
             business_goal = form_data.get("business_goal", "")
@@ -1100,6 +1126,11 @@ async def analyze_business_goal_stream(
                     clarifications = None
             raw_corpus_id = form_data.get("clarity_corpus_id")
             clarity_corpus_id = int(raw_corpus_id) if raw_corpus_id else None
+            raw_tap = form_data.get("tap_answers")
+            try:
+                tap_answers = _clean_tap_answers(json.loads(raw_tap)) if raw_tap else None
+            except Exception:
+                tap_answers = None
         else:
             raise HTTPException(status_code=400, detail="Invalid Content-Type")
 
@@ -1235,9 +1266,10 @@ async def analyze_business_goal_stream(
             #    (not saved as their goal), with what it was based on.
             from decision_engine.founder_context import build_founder_context
             founder_context = build_founder_context(db, user_id, _has_answers(clarifications))
+            # The page's text goes to the analyzer on its own (OWNER NOTES:
+            # "Read from their link or files"); the older pipeline adds it to
+            # the extra notes itself.
             notes = link_notes(found_link)
-            if notes:
-                founder_context = f"{founder_context}\n\n{notes}".strip()
 
             analyzer = create_analyzer(db)
             result = await analyzer.analyze(
@@ -1247,6 +1279,8 @@ async def analyze_business_goal_stream(
                 preview_callback=_preview_callback,
                 founder_context=founder_context,
                 based_on=based_on_line(found_link, len(uploads)),
+                tap_answers=tap_answers,
+                link_text=notes or "",
             )
             _raw_stacks = result["data"].get("recommended_tool_stacks", [])
             _bottleneck_title = result["data"].get("primary_bottleneck", {}).get("title", "")

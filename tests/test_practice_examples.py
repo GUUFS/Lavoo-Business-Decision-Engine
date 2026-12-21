@@ -26,8 +26,9 @@ class FakeLLM:
 
     async def grade(self, _db, _prompt):
         self.calls += 1
-        return json.dumps({"should_have_asked": True, "questions": [],
-                           "missing": [{"question": "What do you sell?", "why": "unknown"}]}), "fake-model"
+        # The version 3.5 teacher's answer: ask, because what they do is missing.
+        return json.dumps({"right_decision": "ask", "missing": "what they do",
+                           "small_model_was_right": False, "why": "no product"}), "fake-model"
 
 
 def run(db, count, writer=None):
@@ -106,11 +107,11 @@ def test_practice_and_wrong_questions_reach_the_training_files(db):
     assert training_summary(db)["judging"]["examples"] >= 3
 
 
-def test_regrading_replaces_old_grades_and_keeps_every_example(db):
-    """New grading rules: every practice example is graded again. The prompt
-    and the micromodel's questions stay; the grade is replaced; a row whose
-    decision failed before is decided again; nothing is deleted."""
-    # 1. Two old examples: one graded "should ask" by the old rules, one that failed.
+def test_regrading_decides_again_and_replaces_old_grades(db):
+    """New rule (prompt pack 3.5): every practice example is decided again by
+    today's micromodel, then graded with the teacher prompt. The prompt stays;
+    the decision and the grade are replaced; nothing is deleted."""
+    # 1. Two old examples: one asked for numbers under the old rule, one that failed.
     old = MicromodelPractice(batch="old", detail_level="detailed", prompt="regrade test: my bakery sells 40 cakes a week, down from 80",
                              micromodel_asked=True, micromodel_questions=["How many cakes do you sell?"],
                              should_have_asked=True, question_verdicts=[], missing_questions=[{"question": "x"}],
@@ -120,21 +121,23 @@ def test_regrading_replaces_old_grades_and_keeps_every_example(db):
     db.commit()
     before = db.query(MicromodelPractice).count()
 
-    # 2. The new grade: a detailed prompt needs no questions.
+    # 2. The teacher: the bakery prompt can start; "sales are slow" must ask what they do.
     async def grade(_db, prompt):
-        should = "sales are slow" in prompt
-        return json.dumps({"should_have_asked": should, "questions": [], "missing": []}), "new-model"
+        ask = "sales are slow" in prompt
+        return json.dumps({"right_decision": "ask" if ask else "start", "missing": "what they do" if ask else "",
+                           "why": "x"}), "new-model"
 
     with patch.object(question_grader, "_ask_llm", grade), \
          patch("decision_engine.clarity_engine._generate_embedding", return_value=[0.0] * 384):
         summary = asyncio.run(practice_examples.regrade_practice(db, chunk=1))
 
-    # 3. Same rows, new grades; the failed one now has a decision and a grade.
+    # 3. Same rows; the bakery prompt now starts (right), "sales are slow" asks what they do (right).
     db.refresh(old)
     db.refresh(failed)
     assert db.query(MicromodelPractice).count() == before
-    assert old.should_have_asked is False and old.model == "new-model" and old.missing_questions == []
-    assert old.micromodel_questions == ["How many cakes do you sell?"] and old.agreed is False
-    assert failed.error is None and failed.micromodel_asked is not None and failed.should_have_asked is True
+    assert old.micromodel_asked is False and old.micromodel_questions == []
+    assert old.should_have_asked is False and old.model == "new-model" and old.agreed is True
+    assert failed.error is None and failed.micromodel_asked is True and failed.should_have_asked is True
+    assert failed.agreed is True
     # 4. The summary shows the grader's ask rate by detail level.
     assert summary["should_ask_pct_by_detail"]["detailed"] < 100

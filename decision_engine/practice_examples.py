@@ -153,8 +153,8 @@ async def _grade_into(db: Session, row: MicromodelPractice, gate: asyncio.Semaph
 
 
 async def regrade_practice(db: Session, chunk: int = 25) -> dict:
-    """Grade every saved practice example again with the current rules.
-    A row whose decision failed before is decided again first. Saved every
+    """Decide every saved practice example again with today's micromodel,
+    then grade it with the current teacher prompt. Saved every
     `chunk` rows, so a stop half-way keeps what was done."""
     from decision_engine.clarity_engine import decide
 
@@ -163,10 +163,11 @@ async def regrade_practice(db: Session, chunk: int = 25) -> dict:
     _state["target"] = len(ids)
 
     async def one(row: MicromodelPractice) -> None:
-        # 1. No decision saved (it failed last time): decide first.
+        # 1. Decide again with today's micromodel: the rule changed with the
+        #    3.5 prompt pack, so an old decision would be graded by a rule it
+        #    never followed.
         try:
-            if row.micromodel_asked is None:
-                _decide_into(db, row, decide)
+            _decide_into(db, row, decide)
             # 2. The new grade.
             await _grade_into(db, row, gate)
         except Exception as e:

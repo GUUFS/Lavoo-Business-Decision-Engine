@@ -814,3 +814,124 @@ def classify_question(question: str) -> str:
     if re.search(r"\b(what does your|what do you sell|what product|what service|what kind of business|what industry|who (?:are|usually) (?:your )?(?:customers|buys))\b", q):
         return "missing_business_type"
     return "missing_numbers_or_constraint"
+
+
+# --------------------------------------------------------------------------
+# Step 1 of the version 3.5 prompt pack: is there enough to start?
+# --------------------------------------------------------------------------
+# The micromodel now decides one thing: start or ask. When it asks, it uses
+# one ready-made line (prompt pack, Part 7, "Teaching the micromodel"); it
+# never builds questions from bits of the prompt, and never asks for numbers.
+
+# What Voo says for each thing that is missing (fixed lines from the pack).
+START_ASK_LINES = {
+    "what they do": "I want to help with this. Tell me what you sell, or want to sell, and I can start.",
+    "what they need": "Thank you, I know what you do now. Tell me what is not working, or what you are trying to decide.",
+    "both": "I am ready when you are. Tell me what you sell, or want to sell, and what is not working.",
+    "not business": "I help with business and work. Is there a business side to this that I can help with?",
+    "about Lavoo": "You can find that at lavoo.io/help, so you do not need a check-up for it.",
+    # The pack sends this case to the Step 1 AI. Until that runs here, this
+    # follows its rule: no business questions, point to help now.
+    "danger": "I am sorry this feels so heavy. Please reach someone you trust, or your local emergency number, now.",
+}
+
+# Someone may be in danger: never ask about business.
+_DANGER_RE = re.compile(r"\b(?:kill myself|end my life|suicid\w*|hurt myself|want to die|don'?t want to live)\b", re.I)
+# A question about using Lavoo itself (billing, passwords, plans).
+_ABOUT_LAVOO_RE = re.compile(
+    r"\b(?:cancel(?:l?ing)? my (?:plan|subscription|account)|refund|billing|my password|reset (?:my )?password|"
+    r"log ?in|sign ?in|my subscription|upgrade my plan|delete my account|how (?:do|does) (?:i use )?lavoo)\b", re.I)
+# Purely personal topics (no business side named).
+_PERSONAL_RE = re.compile(
+    r"\b(?:marry|marriage|boyfriend|girlfriend|husband|wife|relationship|love life|visa|exam|homework|"
+    r"school fees|admission|sick|illness|pregnan\w*|break ?up|date him|date her)\b", re.I)
+# Business or work words, so a personal-sounding prompt with a business side still counts.
+_WORK_RE = re.compile(r"\b(?:business|work|job|career|company|sell|selling|customers?|clients?|sales|shop|store|brand|"
+                      r"startup|money|income|profit|invest\w*|savings)\b", re.I)
+# What they need, want or must decide: a complaint, a goal, a question or a choice.
+_NEED_RE = re.compile(
+    r"\?|\b(?:how|what|which|why|should|can i|could i|want|wants|wanting|need|needs|help|grow|growing|increase|more|"
+    r"improve|fix|start|starting|open|launch|expand|struggl\w*|problem|issue|low|slow|quiet|empty|drop\w*|fall\w*|"
+    r"stopped|stuck|losing|lost|not|no|never|can'?t|cannot|hard|difficult|decide|choose|choice|idea|ideas|"
+    r"compete|price|pricing|cost|costs|cash|profit|hire|hiring|quit|leave|move|partner|invest\w*|"
+    r"few|little|wrong|bad|poor|down|late|delays?|complain\w*|returns?|refunds?)\b", re.I)
+# "We print T-shirts", "I bake bread": a work verb with what it works on says what they do.
+_DOES_RE = re.compile(
+    r"\b(?:i|we)\s+(?:make|print|bake|cook|sew|tailor|build|repair|fix|deliver|teach|design|produce|grow|rear|"
+    r"raise|import|export|resell|rent|install|clean|braid|paint|write|edit|film|record|host|ship)\s+(?!a business|"
+    r"business|my business|a company|money)\w+", re.I)
+# Kinds of business the word list may not have yet.
+_MORE_KINDS_RE = re.compile(
+    r"\b(?:delivery|deliveries|courier|bikes?|t-?shirts?|playstation|meal kits?|printing press|car hire|"
+    r"food truck|bukka|kiosk|mini mart|provision store|fuel station|filling station|water factory|"
+    r"tailoring|hairdressing|barbing|okada|keke|haulage|warehouse|factory)\b", re.I)
+
+
+def start_or_ask(text: str, history: Optional[dict] = None, asked_before: bool = False) -> dict:
+    """The version 3.5 Step 1 rule, without an AI.
+
+    Start when we can tell both (1) roughly what the person does, sells or
+    wants to start, and (2) what is wrong, what they want, or what they must
+    decide. Missing numbers, channels or history never stop it. Choosing
+    between ideas, or not knowing which business to start, is enough.
+    Ask only when (1) or (2) is missing completely, or it is not about
+    business or work. After one ask, always start (unless not business).
+
+    Returns {enough, missing, line, facts, trace}."""
+    trace: list[str] = []
+    facts = extract_facts(text)
+    clean = text.strip()
+    # 1. Safety first: someone who may be in danger gets help, not questions.
+    if _DANGER_RE.search(clean):
+        trace.append("The person may be in danger, so no business questions.")
+        return {"enough": False, "missing": "danger", "line": START_ASK_LINES["danger"], "facts": facts, "trace": trace}
+    # 2. A question about using Lavoo goes to the help page.
+    if _ABOUT_LAVOO_RE.search(clean) and not facts["industry"] and not facts["sells"]:
+        trace.append("A question about using Lavoo, not a business question.")
+        return {"enough": False, "missing": "about Lavoo", "line": START_ASK_LINES["about Lavoo"], "facts": facts, "trace": trace}
+    # 3. Purely personal, with no business side.
+    if _PERSONAL_RE.search(clean) and not _WORK_RE.search(clean) and not facts["industry"]:
+        trace.append("A personal question with no business side.")
+        return {"enough": False, "missing": "not business", "line": START_ASK_LINES["not business"], "facts": facts, "trace": trace}
+    # 4. Asked once already: start, and the check-up says what is missing.
+    if asked_before:
+        trace.append("Voo has already asked once, so start.")
+        return {"enough": True, "missing": "", "line": "", "facts": facts, "trace": trace}
+    # 5. (1) What they do: a business, product, service or creator is named;
+    #    or they want to start one / choose between ideas (that is the
+    #    problem to diagnose); or an earlier check-up says what it is.
+    problem = facts["problem_types"][0] if facts["problem_types"] else "general"
+    more_kinds = _MORE_KINDS_RE.findall(clean)
+    named = bool((facts["industry"] and not facts["vague_only"]) or facts["sells"] or facts["creator"]
+                 or facts.get("idea") or more_kinds or _DOES_RE.search(clean))
+    # "PlayStation centre, salon or car wash": two or more kinds joined by
+    # "or" is a choice between options, even without a question.
+    kinds_named = len(set(w.lower() for w in facts["industry"] + more_kinds))
+    choosing = kinds_named >= 2 and re.search(r"\bor\b", clean, re.I) is not None
+    if choosing:
+        trace.append("It lists options to choose between.")
+    starting = (problem == "start" or facts["idea_choice"] or facts.get("product_unknown")
+                or facts.get("niche_unknown") or choosing)
+    from_history = bool((history or {}).get("business")) and not starting
+    knows_what = named or starting or from_history
+    if named:
+        what = facts["sells"] or facts["industry"] or facts["creator"] or more_kinds or [facts.get("idea") or "their work"]
+        trace.append(f"It says what they do: {', '.join(what[:2])}.")
+    elif starting:
+        trace.append("They want to start something or choose between ideas: that is enough to start.")
+    elif from_history:
+        trace.append(f"Earlier check-ups say what the business is: {history['business']}.")
+    else:
+        trace.append("Nothing says what they do or sell.")
+    # 6. (2) What they need: a complaint, a goal, a question or a choice.
+    knows_need = bool(facts["problem_types"]) or facts["decision"]["kind"] != "none" or bool(_NEED_RE.search(clean)) or starting
+    trace.append("It says what they want or what is wrong." if knows_need else "Nothing says what is wrong or what they want.")
+    # 7. Numbers are never a reason to ask (the old rule asked nearly every time).
+    if knows_what and knows_need:
+        trace.append("Both are there, so start. Missing numbers become part of a Mission.")
+        return {"enough": True, "missing": "", "line": "", "facts": facts, "trace": trace}
+    missing = "both" if not knows_what and not knows_need else ("what they do" if not knows_what else "what they need")
+    if not _WORK_RE.search(clean) and not knows_what and not knows_need and len(clean.split()) > 6:
+        missing = "not business"
+    trace.append(f"Missing: {missing}.")
+    return {"enough": False, "missing": missing, "line": START_ASK_LINES[missing], "facts": facts, "trace": trace}

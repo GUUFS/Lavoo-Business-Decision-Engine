@@ -14,9 +14,11 @@ import pytest
 
 from database.pg_models import ClarityCorpus, ClarityTeacherCall, ClarityTeacherRun
 from decision_engine import clarity_teacher
+from decision_engine.clarity_reasoner import START_ASK_LINES
+from tests.fake_teacher import TeacherLLM
 
 
-class FakeAnalyzer:
+class FakeAnalyzer(TeacherLLM):
     """Stands in for AgenticAnalyzer: answers from a dict of prompt -> verdict
     and counts how many times the "LLM" was called."""
 
@@ -76,7 +78,8 @@ def test_run_and_each_check_are_logged(db):
     assert (run.reviewed, run.agreed, run.llm_calls, run.new_precedents) == (2, 1, 2, 2)
 
     calls = {c.corpus_id: c for c in db.query(ClarityTeacherCall).filter_by(run_id=run.id)}
-    assert calls[agree.id].agreed is True and calls[agree.id].llm_questions == ["Who are your customers?"]
+    # The LLM's answer is now the fixed line for what is missing.
+    assert calls[agree.id].agreed is True and calls[agree.id].llm_questions == [START_ASK_LINES["what they do"]]
     assert calls[disagree.id].agreed is False
     assert calls[disagree.id].micromodel_asked is False and calls[disagree.id].llm_asked is True
     assert all(c.called_llm and c.duration_ms is not None for c in calls.values())

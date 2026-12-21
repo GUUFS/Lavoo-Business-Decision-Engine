@@ -42,93 +42,88 @@ def grade(db, row, llm_answer):
 
 
 # ---------------------------------------------------------------- reading the grade
+# Since the version 3.5 prompt pack the teacher answers
+# {"right_decision", "missing", "small_model_was_right", "why"}, and the
+# micromodel asks with one fixed line (clarity_reasoner.START_ASK_LINES).
+from decision_engine.clarity_reasoner import START_ASK_LINES  # noqa: E402
 
-def test_parse_grade_keeps_one_verdict_per_asked_question():
-    raw = json.dumps({
-        "should_have_asked": True,
-        "questions": [{"question": "What do you sell?", "verdict": "useful", "reason": "key"},
-                      {"question": "What is your name?", "verdict": "weird"}],
-        "missing": [{"question": "When did sales drop?", "why": "timing"},
-                    {"question": "What do you sell?", "why": "dup of an asked one"}],
-    })
-    g = parse_grade(raw, ["What do you sell?", "What is your name?", "Never graded?"])
-    assert [v["verdict"] for v in g["verdicts"]] == ["useful", "not_needed", "useful"]
-    assert [m["question"] for m in g["missing"]] == ["When did sales drop?"]
+ASK_DO = START_ASK_LINES["what they do"]
+ASK_NEED = START_ASK_LINES["what they need"]
 
 
-def test_corrected_questions_drop_unneeded_and_add_missing():
-    g = {"should_have_asked": True, "missing": [{"question": "When did sales drop?"}],
-         "verdicts": [{"question": "What do you sell?", "verdict": "useful"},
-                      {"question": "Where are you based?", "verdict": "already_answered"}]}
-    assert corrected_questions(g) == ["What do you sell?", "When did sales drop?"]
+def test_parse_grade_reads_start_or_ask_and_what_is_missing():
+    raw = json.dumps({"right_decision": "ask", "missing": "what they do", "small_model_was_right": True, "why": "no product"})
+    g = parse_grade(raw, [ASK_DO])
+    assert g["should_have_asked"] is True and g["missing_thing"] == "what they do"
+    assert [v["verdict"] for v in g["verdicts"]] == ["useful"]
+    assert [m["question"] for m in g["missing"]] == [ASK_DO]
+
+
+def test_asking_for_the_wrong_missing_thing_is_not_useful():
+    raw = json.dumps({"right_decision": "ask", "missing": "what they do", "why": "x"})
+    g = parse_grade(raw, [ASK_NEED])
+    assert [v["verdict"] for v in g["verdicts"]] == ["not_needed"]
     assert micromodel_was_right(True, g) is False
-    assert corrected_questions({**g, "should_have_asked": False}) == []
+    assert corrected_questions(g) == [ASK_DO]
 
 
-def test_a_question_the_grader_would_add_does_not_make_it_wrong():
-    """Right call and every question useful = right, even if the grader would
-    have added one (it can always think of one more). Those still go into the
-    corrected example."""
-    g = {"should_have_asked": True, "missing": [{"question": "When did sales drop?"}],
-         "verdicts": [{"question": "What do you sell?", "verdict": "useful"}]}
-    assert micromodel_was_right(True, g) is True
-    assert corrected_questions(g) == ["What do you sell?", "When did sales drop?"]
-    # The wrong call is still wrong, and so is a question that wasn't needed.
-    assert micromodel_was_right(False, g) is False
-    not_needed = {**g, "verdicts": [{"question": "What is your name?", "verdict": "not_needed"}]}
-    assert micromodel_was_right(True, not_needed) is False
+def test_start_means_nothing_is_missing():
+    raw = json.dumps({"right_decision": "start", "missing": "what they do", "why": "enough"})
+    g = parse_grade(raw, [])
+    assert g["should_have_asked"] is False and g["missing"] == [] and g["missing_thing"] == ""
+    assert micromodel_was_right(False, g) is True
+    assert micromodel_was_right(True, g) is False
+    assert corrected_questions(g) == []
 
 
 def test_nothing_is_missing_when_no_questions_were_needed():
-    raw = json.dumps({"should_have_asked": False, "questions": [],
-                      "missing": [{"question": "What is your budget?", "why": "nice to know"}]})
+    raw = json.dumps({"right_decision": "start", "missing": "", "small_model_was_right": True, "why": "fine"})
     assert parse_grade(raw, [])["missing"] == []
 
 
-def test_the_grading_prompt_defaults_to_not_asking():
-    """The rules say a prompt with the business, the problem and one concrete
-    detail needs no questions, and 'more detail would help' is no reason."""
+def test_the_grading_prompt_is_the_v35_teacher_prompt():
+    """Numbers are never a reason to ask; the teacher decides before looking."""
     prompt = question_grader.build_prompt("My bakery in Lagos sells 40 cakes a week, down from 80.", [], [], None, "x")
-    assert "DEFAULT IS FALSE" in prompt
-    assert '"More detail would help" is NOT a reason to ask' in prompt
-    assert '"should_have_asked": true,' not in prompt
+    assert "Missing numbers, budget, time, place, customers or past attempts are NEVER a reason to ask." in prompt
+    assert "First decide what YOU would do" in prompt
+    assert "WHAT THE SMALL MODEL DECIDED: start" in prompt
+    assert '"right_decision": "start or ask"' in prompt
 
 
 # ---------------------------------------------------------------- grading a check-up
 
 def test_a_wrong_skip_is_graded_and_becomes_a_corrected_example(db):
-    # 1. The micromodel asked nothing; the LLM says it should have.
+    # 1. The micromodel started; the teacher says it should have asked what they do.
     row = add_decision(db, asked=[])
-    saved = grade(db, row, {"should_have_asked": True, "questions": [],
-                            "missing": [{"question": "What does your business sell?", "why": "unknown"}],
-                            "answers_changed_diagnosis": None, "note": "should have asked"})
+    saved = grade(db, row, {"right_decision": "ask", "missing": "what they do",
+                            "small_model_was_right": False, "why": "no product named"})
     # 2. The grade is saved and says it was wrong.
     assert saved.agreed is False and saved.should_have_asked is True and saved.error is None
-    # 3. A corrected example now asks the missing question.
+    # 3. A corrected example now asks with the fixed line.
     example = db.get(ClarityCorpus, saved.example_id)
     assert example.source == "llm_teacher" and example.needs_clarification is True
-    assert [q["question"] for q in example.questions] == ["What does your business sell?"]
+    assert [q["question"] for q in example.questions] == [ASK_DO]
+    assert example.gap_types == ["what they do"]
     # 4. The decision is marked as checked, so the 3-hourly teacher skips it.
     db.refresh(row)
     assert row.teacher_reviewed_at is not None and row.teacher_agreed is False
 
 
 def test_a_good_call_is_graded_as_agreed(db):
-    row = add_decision(db, asked=["What does your business sell?"], outcome="answered",
-                       answers=[{"question": "What does your business sell?", "answer": "Candles"}])
-    saved = grade(db, row, {"should_have_asked": True,
-                            "questions": [{"question": "What does your business sell?", "verdict": "useful"}],
-                            "missing": [], "answers_changed_diagnosis": True, "note": "good call"})
-    assert saved.agreed is True and saved.answers_changed_diagnosis is True
+    row = add_decision(db, asked=[ASK_DO], outcome="answered",
+                       answers=[{"question": ASK_DO, "answer": "Candles"}])
+    saved = grade(db, row, {"right_decision": "ask", "missing": "what they do",
+                            "small_model_was_right": True, "why": "good call"})
+    assert saved.agreed is True
     db.refresh(row)
     assert row.teacher_agreed is True
 
 
 def test_each_check_up_is_graded_once(db):
     row = add_decision(db, asked=[])
-    first = grade(db, row, {"should_have_asked": False, "questions": [], "missing": []})
+    first = grade(db, row, {"right_decision": "start", "missing": "", "why": "fine"})
     assert first is not None
-    assert grade(db, row, {"should_have_asked": True, "questions": [], "missing": []}) is None
+    assert grade(db, row, {"right_decision": "ask", "missing": "both", "why": "x"}) is None
     assert db.query(ClarityGrade).filter(ClarityGrade.corpus_id == row.id).count() == 1
 
 
@@ -141,12 +136,21 @@ def test_an_llm_failure_is_saved_and_never_breaks_anything(db):
 
 
 def test_no_second_example_for_a_prompt_the_llm_already_answered(db):
+    """One example per prompt under the 3.5 rule. An older example (made
+    under the old rule, which asked for numbers) does not block a new one."""
     db.add(ClarityCorpus(submission_text=PROMPT, needs_clarification=False, gap_types=[], questions=[],
+                         source="llm_teacher", reasoning={"rule": "3.5"}))
+    row = add_decision(db, asked=[])
+    saved = grade(db, row, {"right_decision": "ask", "missing": "what they do", "why": "x"})
+    assert saved.example_id is None and saved.agreed is False
+
+
+def test_an_example_made_under_the_old_rule_does_not_block_a_new_one(db):
+    db.add(ClarityCorpus(submission_text=PROMPT, needs_clarification=True, gap_types=[], questions=[],
                          source="llm_teacher"))
     row = add_decision(db, asked=[])
-    saved = grade(db, row, {"should_have_asked": True, "questions": [],
-                            "missing": [{"question": "What do you sell?"}]})
-    assert saved.example_id is None and saved.agreed is False
+    saved = grade(db, row, {"right_decision": "start", "missing": "", "why": "enough"})
+    assert saved.example_id is not None and saved.agreed is True
 
 
 def test_switched_off_means_nothing_is_scheduled(monkeypatch):

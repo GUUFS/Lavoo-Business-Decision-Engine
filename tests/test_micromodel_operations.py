@@ -21,6 +21,8 @@ from decision_engine.clarity_teacher import (
     seconds_until_next_run,
     why_nothing_to_check,
 )
+from decision_engine.clarity_reasoner import START_ASK_LINES
+from tests.fake_teacher import TeacherLLM
 
 NOW = datetime.now(UTC)
 
@@ -44,8 +46,8 @@ def _live(db, prompt, minutes_ago=60, **fields):
     return row
 
 
-class FakeAnalyzer:
-    """The teacher's LLM: answers every prompt with one fixed question."""
+class FakeAnalyzer(TeacherLLM):
+    """The teacher's LLM: says "ask" for every prompt."""
 
     async def generate_clarifying_questions(self, prompt):
         return {"needs_clarification": True, "questions": [{"question": "What does your app do, and who is it for?"}]}
@@ -87,8 +89,9 @@ def test_a_normal_run_says_what_it_did(db):
 def test_reusing_an_earlier_llm_answer_is_given_as_the_reason(db):
     _clear(db)
     prompt = "People sign up for my app but don't come back"
+    # An earlier answer under the version 3.5 rule (older ones are not reused).
     db.add(ClarityCorpus(submission_text=prompt, source="llm_teacher", needs_clarification=True,
-                         questions=[{"question": "What does your app do?"}], gap_types=[]))
+                         questions=[{"question": "What does your app do?"}], gap_types=[], reasoning={"rule": "3.5"}))
     _live(db, prompt)
     result = _run(db)
     assert result["llm_calls"] == 0
@@ -99,7 +102,7 @@ def test_a_failing_llm_gives_its_exact_error(db):
     _clear(db)
     _live(db, "Should I raise my prices?")
 
-    class Broken:
+    class Broken(TeacherLLM):
         async def generate_clarifying_questions(self, prompt):
             return {"error": "401 invalid API key"}
 
@@ -149,7 +152,8 @@ def test_history_shows_a_prompt_from_submission_to_what_was_learned(db):
     assert item["micromodel"]["questions"] == ["What does your app do, and who is it for?"]
     assert item["micromodel"]["trace"] == ["It says 'app' but not what it does."]
     assert item["user_response"]["answers"][0]["answer"] == "Budgeting for students"
-    assert item["teacher"]["llm_questions"] == ["What does your app do, and who is it for?"]
+    # The teacher's answer is the fixed line for what is missing (prompt pack 3.5).
+    assert item["teacher"]["llm_questions"] == [START_ASK_LINES["what they do"]]
     assert item["teacher"]["agreed"] is True
     kinds = {entry["kind"]: entry for entry in item["learned"]}
     assert set(kinds) == {"user", "llm"}

@@ -41,9 +41,11 @@ def test_grader_reads_false_written_as_text_as_do_not_ask():
     assert grade["missing"] == []  # nothing can be missing when no question was needed
 
 
-def test_grader_still_reads_a_real_true():
-    grade = parse_grade('{"should_have_asked": true, "questions": [], "missing": []}', [])
+def test_grader_reads_the_v35_teacher_answer():
+    # The 3.5 teacher answers "start" or "ask" as text: only "ask" means ask.
+    grade = parse_grade('{"right_decision": "ask", "missing": "what they need", "why": "x"}', [])
     assert grade["should_have_asked"] is True
+    assert parse_grade('{"right_decision": "start", "missing": "", "why": "x"}', [])["should_have_asked"] is False
 
 
 # ── Short steps ─────────────────────────────────────────────────────────────

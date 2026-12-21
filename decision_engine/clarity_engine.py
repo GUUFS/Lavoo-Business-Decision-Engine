@@ -45,7 +45,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from database.pg_models import ClarityCorpus
-from decision_engine.clarity_reasoner import build_questions, classify_question, extract_facts, reason
+from decision_engine.clarity_reasoner import build_questions, classify_question, extract_facts, reason, start_or_ask
 
 logger = logging.getLogger(__name__)
 
@@ -192,10 +192,10 @@ def _precedent_fits(facts: dict, neighbor: dict) -> tuple[bool, str]:
     other = extract_facts(neighbor.get("submission_text") or "")
     if facts.get("domain") != other.get("domain"):
         return False, f"it's about a {other.get('domain')}, this prompt is about a {facts.get('domain')}"
-    mine = (facts.get("problem_types") or ["general"])[0]
-    theirs = (other.get("problem_types") or ["general"])[0]
-    if mine != theirs:
-        return False, f"it's a '{theirs}' problem, this prompt is a '{mine}' one"
+    # The problem-type check added on 9 December 2026 is gone: it protected
+    # borrowed question wording, and since the 3.5 prompt pack only the
+    # start-or-ask decision is copied, never wording. That check is the
+    # main reason trusted examples stopped being used after 8 December.
     return True, ""
 
 
@@ -271,6 +271,39 @@ def _decide(
     return "reasoner", bool(questions), questions
 
 
+def _decide_v35(gate: dict, reasoning: dict, neighbor: Optional[dict], similarity: float) -> tuple[str, bool, list[dict]]:
+    """Start or ask (prompt pack 3.5). Returns (decision_path, needs_clarification, questions).
+    A trusted example is followed only when it is a near match (0.85+) and
+    its decision fits the new rule: many older examples asked for numbers,
+    which the new rule never does, so an older "ask" never overrules "start"."""
+    trace = reasoning["trace"]
+    ask = [{"id": "q1", "question": gate["line"], "gap_type": gate["missing"]}] if not gate["enough"] else []
+    # 1. Danger, Lavoo questions and personal questions never follow an example.
+    if gate["missing"] in ("danger", "about Lavoo", "not business"):
+        return "reasoner", True, ask
+    # 2. Only learn from an example that is the same kind of prompt.
+    if neighbor and similarity >= BLEND_THRESHOLD:
+        fits, why_not = _precedent_fits(reasoning["facts"], neighbor)
+        if not fits:
+            trace.append(f"The closest trusted example ({similarity:.2f}) is not the same kind of prompt ({why_not}), so it is not used.")
+            neighbor = None
+    # 3. A near match: follow it when it says start, or when it says ask and
+    #    the rule agrees something is missing.
+    if neighbor and similarity >= NEAR_DUPLICATE_THRESHOLD:
+        said_ask = bool(neighbor.get("needs_clarification"))
+        if not said_ask:
+            trace.append(f"A trusted example is a near match ({similarity:.2f}) and it started, so start.")
+            return "neighbor", False, []
+        if ask:
+            trace.append(f"A trusted example is a near match ({similarity:.2f}) and it asked too.")
+            return "neighbor", True, ask
+        trace.append(f"A near-match example ({similarity:.2f}) asked, but under the old rule; there is enough here, so start.")
+    elif neighbor:
+        trace.append(f"Closest trusted example ({similarity:.2f}) is not close enough to follow.")
+    # 4. Otherwise the rule decides.
+    return "reasoner", bool(ask), ask
+
+
 def _log_live_decision(
     db: Session,
     submission_text: str,
@@ -313,9 +346,14 @@ def decide(submission_text: str, db: Session, user_id: Optional[int] = None,
     needs_clarification, questions, decision_path, confidence, similarity,
     neighbor, reasoning, history and embedding. exclude_same_prompt: don't
     copy an example with this exact prompt (for the weekly exam)."""
-    # 1. Think about the prompt, using what we know about this user.
+    # 1. Think about the prompt, using what we know about this user. Since
+    #    the version 3.5 prompt pack, the decision is start or ask only
+    #    (clarity_reasoner.start_or_ask); reason() still lists the facts.
     history = user_history(db, user_id)
     reasoning = reason(submission_text, history=history)
+    gate = start_or_ask(submission_text, history=history)
+    reasoning["trace"] = list(gate["trace"])
+    reasoning["gate"] = {"enough": gate["enough"], "missing": gate["missing"]}
 
     # 2. Find the trusted example to learn from (users' answers preferred).
     embedding = _generate_embedding(submission_text)
@@ -325,8 +363,8 @@ def decide(submission_text: str, db: Session, user_id: Optional[int] = None,
     if preference_note:
         reasoning["trace"].append(preference_note)
 
-    # 3. Decide whether to ask, and what.
-    decision_path, needs_clarification, questions = _decide(submission_text, reasoning, neighbor, similarity, embedding)
+    # 3. Decide: start, or ask for the one missing thing with its fixed line.
+    decision_path, needs_clarification, questions = _decide_v35(gate, reasoning, neighbor, similarity)
     questions = questions[:MAX_QUESTIONS]
     if not questions:
         needs_clarification = False
@@ -366,7 +404,8 @@ def get_clarifying_questions(
         "precedent_similarity": round(similarity, 3),
         "history_used": bool(history),
     }
-    gap_types = [q["gap_type"] for q in questions] if needs_clarification else [g["type"] for g in reasoning["gaps"]]
+    # What is missing ("what they do", "what they need", "both", ...); empty when it starts.
+    gap_types = [q["gap_type"] for q in questions] if needs_clarification else []
 
     corpus_id = _log_live_decision(
         db, submission_text, embedding, needs_clarification, gap_types,
