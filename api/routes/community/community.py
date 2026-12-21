@@ -2464,6 +2464,145 @@ def _bg_increment_view_count(discussion_id: int):
         logger.warning(f"[community] Background view count increment error for {discussion_id}: {e}")
 
 
+def _extract_voo_preview_parts(text: str) -> Tuple[str, Optional[str]]:
+    """Extract a punchy <=88-char summary line and optional THE VOO TEST line from a Voo reply."""
+    if not text:
+        return "", None
+    sanitized = text.replace("\\n", "\n").replace("/n", "\n").strip()
+    test_line: Optional[str] = None
+    main_text = sanitized
+    match = re.search(r"(?:^|\n+)THE VOO TEST\s*[:\n]\s*([\s\S]+)$", sanitized, re.IGNORECASE)
+    if match:
+        main_text = sanitized[:match.start()].strip()
+        raw_test = re.sub(r"\s+", " ", match.group(1)).strip()
+        test_line = raw_test or None
+
+    # Strip a single leading @handle prefix so the preview bar surfaces Voo's claim immediately
+    headline_src = re.sub(r"^(?:@[A-Za-z0-9_.-]+\s+)+", "", main_text).strip() or main_text
+    paragraphs = [p.strip() for p in re.split(r"\n+", headline_src) if p.strip()]
+    first_para = re.sub(r"\s+", " ", paragraphs[0]).strip() if paragraphs else ""
+    if len(first_para) > 88:
+        truncated = first_para[:87].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        first_line = f"{truncated or first_para[:87]}…"
+    else:
+        first_line = first_para
+    return first_line, test_line
+
+
+def _build_voo_preview_map(
+    db: Optional[Session],
+    discussions: Sequence[CommunityDiscussion],
+) -> Dict[int, dict]:
+    """Batch-load Voo's folded feed preview (answer summary, test line, followup count) without N+1."""
+    if not db or not discussions:
+        return {}
+    disc_ids = [d.id for d in discussions if getattr(d, "id", None) is not None]
+    if not disc_ids:
+        return {}
+
+    try:
+        voo_user = ensure_voo_bot_user(db)
+    except Exception:
+        return {}
+    if not voo_user:
+        return {}
+
+    explicit_reply_ids = [
+        d.voo_reply_id for d in discussions if getattr(d, "voo_reply_id", None) is not None
+    ]
+    explicit_id_by_disc = {
+        d.id: d.voo_reply_id
+        for d in discussions
+        if getattr(d, "id", None) is not None and getattr(d, "voo_reply_id", None) is not None
+    }
+
+    filters = [
+        (
+            (DiscussionReply.discussion_id.in_(disc_ids))
+            & (DiscussionReply.user_id == voo_user.id)
+            & (DiscussionReply.parent_reply_id.is_(None))
+        )
+    ]
+    if explicit_reply_ids:
+        filters.append(DiscussionReply.id.in_(explicit_reply_ids))
+
+    voo_replies = (
+        db.query(DiscussionReply)
+        .filter(or_(*filters))
+        .order_by(DiscussionReply.created_at.asc(), DiscussionReply.id.asc())
+        .all()
+    )
+    if not voo_replies:
+        return {}
+
+    reply_by_disc: Dict[int, DiscussionReply] = {}
+    for rep in voo_replies:
+        did = rep.discussion_id
+        if did not in reply_by_disc:
+            reply_by_disc[did] = rep
+        elif explicit_id_by_disc.get(did) == rep.id:
+            reply_by_disc[did] = rep
+
+    matched_disc_ids = list(reply_by_disc.keys())
+
+    angle_log_map: Dict[int, dict] = {}
+    try:
+        log_rows = (
+            db.query(
+                VooAngleLog.post_id,
+                VooAngleLog.angle_type,
+                VooAngleLog.test,
+            )
+            .filter(VooAngleLog.post_id.in_(matched_disc_ids))
+            .order_by(VooAngleLog.created_at.desc(), VooAngleLog.id.desc())
+            .all()
+        )
+        for post_id, angle_type, test_val in log_rows:
+            if post_id not in angle_log_map:
+                angle_log_map[post_id] = {
+                    "angle_type": angle_type,
+                    "test": test_val,
+                }
+    except Exception as e:
+        logger.warning(f"[voo-preview] VooAngleLog batch load skipped: {e}")
+
+    followup_counts: Dict[int, int] = {}
+    try:
+        root_voo_ids = {rep.id for rep in reply_by_disc.values()}
+        followup_rows = (
+            db.query(DiscussionReply.discussion_id, DiscussionReply.id)
+            .filter(
+                DiscussionReply.discussion_id.in_(matched_disc_ids),
+                DiscussionReply.user_id == voo_user.id,
+            )
+            .all()
+        )
+        for disc_id, rep_id in followup_rows:
+            if rep_id not in root_voo_ids:
+                followup_counts[disc_id] = followup_counts.get(disc_id, 0) + 1
+    except Exception as e:
+        logger.warning(f"[voo-preview] Followup count batch load skipped: {e}")
+
+    preview_map: Dict[int, dict] = {}
+    for did, rep in reply_by_disc.items():
+        first_line, test_line = _extract_voo_preview_parts(rep.content or "")
+        angle_info = angle_log_map.get(did) or {}
+        if not test_line and angle_info.get("test"):
+            test_line = re.sub(r"\s+", " ", str(angle_info["test"])).strip() or None
+        angle_type = angle_info.get("angle_type")
+        preview_map[did] = {
+            "reply_id": rep.id,
+            "content": rep.content or "",
+            "first_line": first_line,
+            "test_line": test_line,
+            "angle_type": angle_type,
+            "is_care": angle_type == "care",
+            "followup_count": int(followup_counts.get(did, 0)),
+            "created_at": rep.created_at.isoformat() if rep.created_at else None,
+        }
+    return preview_map
+
+
 def _discussion_dict(
     d: CommunityDiscussion,
     liked_ids: Optional[set] = None,
@@ -2471,7 +2610,8 @@ def _discussion_dict(
     include_quoted: bool = True,
     current_user: Optional[User] = None,
     db: Optional[Session] = None,
-    recent_likers_map: Optional[Dict[int, List[dict]]] = None
+    recent_likers_map: Optional[Dict[int, List[dict]]] = None,
+    voo_preview_map: Optional[Dict[int, dict]] = None,
 ) -> dict:
     has_liked = d.id in liked_ids if liked_ids is not None else False
     has_saved = d.id in saved_ids if saved_ids is not None else False
@@ -2484,12 +2624,20 @@ def _discussion_dict(
     if d.user:
         name = d.user.name or "Member"
         author_is_paid = bool(_get_user_voo_tier(d.user, db=db).get("is_paid"))
+        role_val = getattr(d.user, 'role', '') or ''
+        is_staff = bool(
+            getattr(d.user, 'is_staff', False)
+            or getattr(d.user, 'is_admin', False)
+            or role_val in ('admin', 'moderator', 'lavoo_team')
+        )
         author_obj = {
             "id": d.user.id,
             "name": name,
+            "username": getattr(d.user, 'username', '') or '',
             "initials": name[:2].upper(),
             "gradient": _AUTHOR_GRADIENTS[d.user.id % len(_AUTHOR_GRADIENTS)],
-            "role": getattr(d.user, 'role', '') or '',
+            "role": role_val,
+            "is_staff": is_staff,
             "total_chops": d.user.total_chops or 0,
             "is_paid": author_is_paid,
         }
@@ -2560,6 +2708,7 @@ def _discussion_dict(
         "poll": _get_poll_payload(d, current_user=current_user, db=db),
         "voo_status": getattr(d, 'voo_status', 'untracked') or 'untracked',
         "voo_reply_id": getattr(d, 'voo_reply_id', None),
+        "voo_preview": voo_preview_map.get(d.id) if voo_preview_map is not None else None,
         "is_resolved": getattr(d, 'is_resolved', False) or False,
         "decision_note": getattr(d, 'decision_note', None),
         "chosen_reply_id": getattr(d, 'chosen_reply_id', None),
@@ -3308,30 +3457,50 @@ async def get_discussions(
     limit: int = Query(20, le=100),
     offset: int = Query(0),
     current_user: Optional[User] = Depends(get_current_user_optional),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    q: Optional[str] = Query(None),
+    saved_only: bool = Query(False),
 ):
     try:
         detected_country = _extract_country_code(request, explicit_country=country, current_user=current_user)
         geo_bucket = _resolve_geo_bucket(detected_country)
         normalized_topic = _normalize_canonical_topic(topic)
         topic_filter = normalized_topic if (normalized_topic != "all" and normalized_topic in _CANONICAL_TOPICS) else None
+        search_q = (q or "").strip() if isinstance(q, str) else ""
+        search_q_lower = search_q.lower()
+        use_saved_only = isinstance(saved_only, bool) and saved_only
+
         is_mod = bool(
             current_user
             and (getattr(current_user, "is_admin", False) or getattr(current_user, "role", "") in ("moderator", "admin"))
         )
         vis_scope = "mod" if is_mod else (f"user:{current_user.id}" if current_user else "public")
-        cache_key = f"community:discussions:geo:{geo_bucket}:vis:{vis_scope}:ch:{channel_id}:top:{topic_filter or 'all'}:lim:{limit}:off:{offset}"
+        search_tag = hashlib.md5(search_q_lower.encode("utf-8")).hexdigest()[:10] if search_q_lower else "none"
+        saved_tag = f"u{current_user.id}" if (use_saved_only and current_user) else ("anon" if use_saved_only else "0")
+        cache_key = (
+            f"community:discussions:geo:{geo_bucket}:vis:{vis_scope}:ch:{channel_id}"
+            f":top:{topic_filter or 'all'}:q:{search_tag}:sav:{saved_tag}:lim:{limit}:off:{offset}"
+        )
         cached = await get_cached(cache_key)
         if cached is not None:
             items = cached.get("data") if isinstance(cached, dict) else (cached if isinstance(cached, list) else None)
             if items and isinstance(items, list):
                 # Bypass stale cache if any reflection item is missing mission_task
-                has_stale_reflection = False
+                # or any DB discussion predates voo_preview / author.is_staff enrichment
+                has_stale_item = False
                 for item in items:
-                    if isinstance(item, dict) and item.get("type") == "mission_reflection" and not item.get("mission_task"):
-                        has_stale_reflection = True
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("type") == "mission_reflection" and not item.get("mission_task"):
+                        has_stale_item = True
                         break
-                if not has_stale_reflection:
+                    if isinstance(item.get("id"), int) and (
+                        "voo_preview" not in item
+                        or (isinstance(item.get("author"), dict) and "is_staff" not in item["author"])
+                    ):
+                        has_stale_item = True
+                        break
+                if not has_stale_item:
                     post_ids = [i.get("id") for i in items if isinstance(i, dict) and isinstance(i.get("id"), int)]
                     if post_ids:
                         if current_user:
@@ -3418,7 +3587,25 @@ async def get_discussions(
                     return cached
 
         # Eager load user and channel relationships to eliminate N+1 queries
-        q = _apply_discussion_visibility_filter(
+        saved_id_filter: Optional[set] = None
+        if use_saved_only:
+            if not current_user:
+                empty_resp = {"success": True, "data": [], "total": 0}
+                return empty_resp
+            bm_all = {row[0] for row in db.query(DiscussionBookmark.discussion_id).filter(
+                DiscussionBookmark.user_id == current_user.id
+            ).all()}
+            tbl_all = {row[0] for row in db.query(SavedItem.item_id).filter(
+                SavedItem.user_id == current_user.id,
+                or_(SavedItem.item_type.in_(("discussion", "post")), SavedItem.item_type.is_(None)),
+            ).all()}
+            saved_id_filter = bm_all.union(tbl_all)
+            if not saved_id_filter:
+                empty_resp = {"success": True, "data": [], "total": 0}
+                await set_cached(cache_key, empty_resp, ttl_seconds=60)
+                return empty_resp
+
+        q_stmt = _apply_discussion_visibility_filter(
             db.query(CommunityDiscussion).options(
                 joinedload(CommunityDiscussion.user),
                 joinedload(CommunityDiscussion.channel),
@@ -3426,7 +3613,31 @@ async def get_discussions(
             current_user,
         )
         if channel_id:
-            q = q.filter(CommunityDiscussion.channel_id == channel_id)
+            q_stmt = q_stmt.filter(CommunityDiscussion.channel_id == channel_id)
+        if saved_id_filter is not None:
+            q_stmt = q_stmt.filter(CommunityDiscussion.id.in_(saved_id_filter))
+
+        search_author_ids: Optional[List[int]] = None
+        search_like: Optional[str] = None
+        if search_q_lower:
+            search_like = f"%{search_q_lower}%"
+            search_author_ids = [
+                row[0]
+                for row in db.query(User.id).filter(
+                    or_(
+                        func.lower(func.coalesce(User.name, "")).like(search_like),
+                        func.lower(func.coalesce(User.username, "")).like(search_like),
+                    )
+                ).all()
+            ]
+            search_clauses = [
+                func.lower(func.coalesce(CommunityDiscussion.title, "")).like(search_like),
+                func.lower(func.coalesce(CommunityDiscussion.content, "")).like(search_like),
+                func.lower(func.coalesce(CommunityDiscussion.mission_task, "")).like(search_like),
+            ]
+            if search_author_ids:
+                search_clauses.append(CommunityDiscussion.user_id.in_(search_author_ids))
+            q_stmt = q_stmt.filter(or_(*search_clauses))
 
         total_matching = None
         if topic_filter:
@@ -3448,6 +3659,17 @@ async def get_discussions(
             )
             if channel_id:
                 candidate_q = candidate_q.filter(CommunityDiscussion.channel_id == channel_id)
+            if saved_id_filter is not None:
+                candidate_q = candidate_q.filter(CommunityDiscussion.id.in_(saved_id_filter))
+            if search_like:
+                cand_search_clauses = [
+                    func.lower(func.coalesce(CommunityDiscussion.title, "")).like(search_like),
+                    func.lower(func.coalesce(CommunityDiscussion.content, "")).like(search_like),
+                    func.lower(func.coalesce(CommunityDiscussion.mission_task, "")).like(search_like),
+                ]
+                if search_author_ids:
+                    cand_search_clauses.append(CommunityDiscussion.user_id.in_(search_author_ids))
+                candidate_q = candidate_q.filter(or_(*cand_search_clauses))
             candidate_rows = candidate_q.order_by(
                 CommunityDiscussion.is_pinned.desc(),
                 CommunityDiscussion.created_at.desc(),
@@ -3468,13 +3690,15 @@ async def get_discussions(
             total_matching = len(matched_ids)
             target_ids = matched_ids if topic_filter == "reflections" else matched_ids[offset:offset + limit]
             if target_ids:
-                loaded_rows = q.filter(CommunityDiscussion.id.in_(target_ids)).all()
+                loaded_rows = q_stmt.filter(CommunityDiscussion.id.in_(target_ids)).all()
                 by_id = {row.id: row for row in loaded_rows}
                 discussions = [by_id[rid] for rid in target_ids if rid in by_id]
             else:
                 discussions = []
         else:
-            discussions = q.order_by(CommunityDiscussion.is_pinned.desc(), CommunityDiscussion.created_at.desc()).offset(offset).limit(limit).all()
+            if use_saved_only or search_like:
+                total_matching = q_stmt.count()
+            discussions = q_stmt.order_by(CommunityDiscussion.is_pinned.desc(), CommunityDiscussion.created_at.desc()).offset(offset).limit(limit).all()
 
         # Batch-fetch likes and bookmarks to avoid N+1
         discussion_ids = [d.id for d in discussions]
@@ -3517,6 +3741,8 @@ async def get_discussions(
             except Exception as e:
                 logger.warning(f"[community] Batch-fetch recent likers failed: {e}")
 
+        voo_preview_map = _build_voo_preview_map(db, discussions)
+
         result = [
             _discussion_dict(
                 d,
@@ -3524,15 +3750,21 @@ async def get_discussions(
                 saved_ids=saved,
                 current_user=current_user,
                 db=db,
-                recent_likers_map=recent_likers_map
+                recent_likers_map=recent_likers_map,
+                voo_preview_map=voo_preview_map,
             )
             for d in discussions
         ]
 
-        if topic_filter == "reflections":
+        if topic_filter == "reflections" and not use_saved_only:
             if not channel_id:
                 cached_reflections = _get_cached_mission_reflections(db)
                 if cached_reflections:
+                    if search_q_lower:
+                        cached_reflections = [
+                            ref for ref in cached_reflections
+                            if search_q_lower in f"{ref.get('title', '')} {ref.get('content', '')} {ref.get('mission_task', '')} {(ref.get('author') or {}).get('name', '')}".lower()
+                        ]
                     result.extend(cached_reflections)
                     total_matching = (total_matching or 0) + len(cached_reflections)
             result.sort(
@@ -3540,7 +3772,7 @@ async def get_discussions(
                 reverse=True,
             )
             result = result[offset:offset + limit]
-        elif topic_filter is None:
+        elif topic_filter is None and not search_q_lower and not use_saved_only:
             # Fast cached mission roadmap reflections
             cached_reflections = _get_cached_mission_reflections(db)
             if cached_reflections:
@@ -3729,7 +3961,16 @@ def get_discussion(
 
     liked = {d.id} if (current_user and db.query(DiscussionLike.id).filter_by(user_id=current_user.id, discussion_id=d.id).first()) else set()
     saved = {d.id} if (current_user and db.query(SavedItem.id).filter_by(user_id=current_user.id, item_id=d.id).first()) else set()
-    data = _discussion_dict(d, liked_ids=liked, saved_ids=saved, current_user=current_user, db=db, recent_likers_map=None)
+    voo_preview_map = _build_voo_preview_map(db, [d])
+    data = _discussion_dict(
+        d,
+        liked_ids=liked,
+        saved_ids=saved,
+        current_user=current_user,
+        db=db,
+        recent_likers_map=None,
+        voo_preview_map=voo_preview_map,
+    )
     data["replies"] = replies
     return {"success": True, "data": data}
 
@@ -5760,7 +6001,8 @@ async def save_item(
             target_title = d.title
 
     _log_activity(db, current_user.id, "saved", body.item_id, body.item_type, target_title)
-    await delete_cached(f"community:discussions:user:{current_user.id}:*")
+    await delete_cached(f"community:discussions:*:vis:user:{current_user.id}:*")
+    await delete_cached("community:discussions:*:vis:mod:*")
     await _invalidate_respect_cache()
     return {"success": True, "data": {"id": saved.id, "item_id": saved.item_id, "item_type": saved.item_type}}
 
@@ -5787,7 +6029,8 @@ async def unsave_item(
         db.delete(saved)
 
     db.commit()
-    await delete_cached(f"community:discussions:user:{current_user.id}:*")
+    await delete_cached(f"community:discussions:*:vis:user:{current_user.id}:*")
+    await delete_cached("community:discussions:*:vis:mod:*")
     await _invalidate_respect_cache()
     return {"success": True, "message": "Item unsaved"}
 

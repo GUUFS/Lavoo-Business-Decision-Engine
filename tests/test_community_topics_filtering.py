@@ -311,6 +311,128 @@ def test_get_discussions_filters_by_topic_beyond_first_30_posts():
         db.close()
 
 
+def test_get_discussions_returns_voo_preview_staff_flag_and_search_saved_filters():
+    _reset_caches()
+    SessionLocal = _make_memory_session_factory()
+    db = SessionLocal()
+    try:
+        from database.pg_models import DiscussionReply, SavedItem, VooAngleLog, VooFollowupLog
+
+        ch = _seed_channel(db)
+        staff_user = _seed_user(db, "staff@example.com", "Ada Founder", "ada")
+        staff_user.is_staff = True
+        member = _seed_user(db, "member@example.com", "Tunde Maker", "tunde")
+        bot = _seed_user(db, "voo@lavoo.io", "Voo's Angle", "voo")
+        bot.is_bot = True
+        db.commit()
+
+        now = datetime.now(timezone.utc)
+        q_post = CommunityDiscussion(
+            channel_id=ch.id,
+            user_id=staff_user.id,
+            title="Should I raise agency retainer prices this quarter?",
+            content="Clients keep saying yes too quickly during discovery calls.",
+            post_type="questions",
+            voo_status="completed",
+            created_at=now - timedelta(minutes=2),
+        )
+        other_post = CommunityDiscussion(
+            channel_id=ch.id,
+            user_id=member.id,
+            title="Shipped onboarding checklist v2",
+            content="Reduced drop-off on step 3.",
+            post_type="shared-wins",
+            created_at=now - timedelta(minutes=1),
+        )
+        db.add_all([q_post, other_post])
+        db.commit()
+        db.refresh(q_post)
+        db.refresh(other_post)
+
+        voo_reply = DiscussionReply(
+            discussion_id=q_post.id,
+            user_id=bot.id,
+            content="@ada If everyone accepts on the first call, your price is filtering nobody.\n\nQuote double on the next three qualified leads.\n\nTHE VOO TEST: Quote 2x to your next three prospects before touching the landing page.",
+            created_at=now - timedelta(minutes=1),
+        )
+        db.add(voo_reply)
+        db.commit()
+        db.refresh(voo_reply)
+        q_post.voo_reply_id = voo_reply.id
+        db.add(VooAngleLog(
+            post_id=q_post.id,
+            opening="If everyone accepts on the first call",
+            test="Quote 2x to your next three prospects before touching the landing page.",
+            angle_type="reframe",
+        ))
+        followup_rep = DiscussionReply(
+            discussion_id=q_post.id,
+            user_id=bot.id,
+            parent_reply_id=voo_reply.id,
+            content="@ada Start with new inbound prospects.",
+            created_at=now - timedelta(seconds=30),
+        )
+        db.add(followup_rep)
+        db.add(VooFollowupLog(
+            post_id=q_post.id,
+            reply_type="clarifying",
+            reply="Start with new inbound prospects.",
+        ))
+        db.add(SavedItem(user_id=member.id, item_id=other_post.id, item_type="discussion"))
+        db.commit()
+
+        feed = _run_async(community_routes.get_discussions(
+            request=_fake_request(),
+            country="US",
+            channel_id=None,
+            topic=None,
+            limit=20,
+            offset=0,
+            current_user=member,
+            db=db,
+        ))
+        by_id = {row["id"]: row for row in feed["data"]}
+        assert q_post.id in by_id
+        qp = by_id[q_post.id]
+        assert qp["author"]["is_staff"] is True
+        assert qp["voo_preview"] is not None
+        assert qp["voo_preview"]["reply_id"] == voo_reply.id
+        assert not qp["voo_preview"]["first_line"].startswith("@ada")
+        assert len(qp["voo_preview"]["first_line"]) <= 88
+        assert "Quote 2x to your next three prospects" in (qp["voo_preview"]["test_line"] or "")
+        assert qp["voo_preview"]["angle_type"] == "reframe"
+        assert qp["voo_preview"]["followup_count"] == 1
+
+        search_res = _run_async(community_routes.get_discussions(
+            request=_fake_request(),
+            country="US",
+            channel_id=None,
+            topic=None,
+            limit=20,
+            offset=0,
+            current_user=member,
+            db=db,
+            q="retainer",
+        ))
+        assert [row["id"] for row in search_res["data"]] == [q_post.id]
+
+        saved_res = _run_async(community_routes.get_discussions(
+            request=_fake_request(),
+            country="US",
+            channel_id=None,
+            topic=None,
+            limit=20,
+            offset=0,
+            current_user=member,
+            db=db,
+            saved_only=True,
+        ))
+        assert [row["id"] for row in saved_res["data"]] == [other_post.id]
+    finally:
+        _reset_caches()
+        db.close()
+
+
 def test_create_discussion_upgrades_quick_compose_questions_and_normalizes_poll_alias(monkeypatch):
     _reset_caches()
     SessionLocal = _make_memory_session_factory()
