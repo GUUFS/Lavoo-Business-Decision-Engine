@@ -168,10 +168,14 @@ def test_the_reply_starts_before_the_pictures_are_read_and_a_retry_joins_it(db):
     reading_may_end = None
     goals_seen = []
 
-    async def slow_read(goal, uploads, on_progress=None):
-        """The vision model, slow: waits until the test lets it finish."""
+    async def slow_read(goal, uploads, on_progress=None, raw=False):
+        """The vision model, slow: waits until the test lets it finish.
+        raw=True (version 3.5): each picture's notes, for Step 2."""
         await reading_may_end.wait()
         goals_seen.append(goal)
+        if raw:
+            return [("image", {"success": True, "text": "what the picture shows", "metadata": {"filename": name}})
+                    for name, _data in SHOTS]
         return goal + " [what the pictures show]"
 
     async def go():

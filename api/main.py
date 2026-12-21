@@ -1446,6 +1446,12 @@ def run_heavy_schema_migrations():
                 logger.warning(f"Failed to add recommendation mode / voo_insight columns: {e}")
 
             try:
+                # Team accounts used for testing: kept out of trusted examples and counts.
+                db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_test_account BOOLEAN NOT NULL DEFAULT false"))
+            except Exception as e:
+                logger.warning(f"Failed to add users.is_test_account: {e}")
+
+            try:
                 db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS flutterwave_card_token VARCHAR(500)"))
                 db.commit()
             except Exception as e:

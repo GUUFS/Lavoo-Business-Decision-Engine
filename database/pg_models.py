@@ -63,6 +63,10 @@ class User(Base):
     # Admin, bot, and subscription
     is_admin = Column(Boolean, default=False)
     is_bot = Column(Boolean, default=False, server_default="false")
+    # A team member's account used for testing (version 3.5 prompt pack):
+    # its check-ups stay saved, but are kept out of the micromodel's trusted
+    # examples and out of the dashboard counts (clarity_engine.NOT_TEST_SQL).
+    is_test_account = Column(Boolean, default=False, server_default="false", nullable=False)
     is_partner = Column(Boolean, default=False)   # partners/staff receive 50% payout; display shows 40% — a COMMISSION-RATE flag, unrelated to is_staff below
     # Set on the admin Permissions page (subscriptions/partner_service.py):
     # the day they became a partner, and the end of the free Premium that

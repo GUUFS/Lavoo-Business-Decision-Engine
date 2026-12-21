@@ -100,18 +100,20 @@ def _embedding_model():
 
 
 def _micromodel(db: Session):
-    """The clarifying-questions micromodel makes a decision end to end:
-    reasoning, embedding, nearest trusted example, final decision. Uses the
-    same steps as clarity_engine.get_clarifying_questions but saves nothing."""
-    from decision_engine.clarity_engine import _decide, _find_trusted_neighbors, _generate_embedding
-    from decision_engine.clarity_reasoner import reason
+    """The clarifying-questions micromodel makes a decision end to end with
+    the version 3.5 rule (start, or ask for one missing thing): reasoning,
+    embedding, nearest trusted example, final decision. Uses the same
+    clarity_engine.decide as the live /clarify route, and saves nothing."""
+    from decision_engine.clarity_engine import decide
 
-    reasoning = reason(SAMPLE_PROMPT)
-    neighbors = _find_trusted_neighbors(db, _generate_embedding(SAMPLE_PROMPT), k=1)
-    similarity = float(neighbors[0]["similarity_score"]) if neighbors else 0.0
-    path, asks, questions = _decide(SAMPLE_PROMPT, reasoning, neighbors[0] if neighbors else None, similarity)
-    verdict = f"would ask {len(questions)} question(s)" if asks and questions else "would not ask questions"
-    return OK, f"Sample prompt decided by '{path}' (closest example {similarity:.2f}); {verdict}."
+    # 1. Decide on the sample prompt exactly as a live request would.
+    d = decide(SAMPLE_PROMPT, db)
+    # 2. Say what it decided and why.
+    if d["needs_clarification"] and d["questions"]:
+        verdict = f"would ask: {d['questions'][0]['question']!r}"
+    else:
+        verdict = "would start the check-up"
+    return OK, f"Sample prompt decided by '{d['decision_path']}' (closest example {d['similarity']:.2f}); {verdict}."
 
 
 def _trusted_examples(db: Session):

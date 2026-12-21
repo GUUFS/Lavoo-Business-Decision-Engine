@@ -247,11 +247,20 @@ async def run_guest_checkup(body: GuestCheckupRequest, request: Request, backgro
             if link:
                 await progress(5, "Reading your page")
                 found_link = await read_link(link)
-            result = await create_analyzer(task_db).analyze(user_query=goal, user_id=None,
-                                                            progress_callback=progress,
-                                                            preview_callback=preview,
-                                                            founder_context=link_notes(found_link),
-                                                            based_on=based_on_line(found_link))
+            analyzer = create_analyzer(task_db)
+            # Version 3.5: Step 2 reads the page into OWNER NOTES (the new
+            # pipeline does not read the extra notes); the older one takes the
+            # page's text in the extra notes.
+            from decision_engine.step2_reader import quick_model_ask, step2_notes, use_v35
+            read_text, could_not_read = ("", "")
+            if use_v35() and found_link:
+                read_text, could_not_read = await step2_notes(quick_model_ask(analyzer), goal, found_link, [])
+            result = await analyzer.analyze(user_query=goal, user_id=None,
+                                            progress_callback=progress,
+                                            preview_callback=preview,
+                                            founder_context=link_notes(found_link),
+                                            based_on=based_on_line(found_link),
+                                            link_text=read_text, could_not_read=could_not_read)
             analysis_id = result["data"].get("analysis_id")
             if not analysis_id:
                 raise RuntimeError("Analysis completed without a saved analysis id")

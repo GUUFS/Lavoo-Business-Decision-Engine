@@ -60,9 +60,14 @@ _QUESTIONS_SQL = """
     SELECT DISTINCT ON (lower(trim(submission_text)))
            submission_text, needs_clarification, questions
     FROM clarity_corpus
-    WHERE ((source IN ('llm_seed', 'llm_teacher') AND COALESCE(person_verdict, '') <> 'wrong')
+    WHERE ((source IN ('llm_seed', 'llm_teacher') AND COALESCE(person_verdict, '') <> 'wrong'
+            AND NOT EXISTS (SELECT 1 FROM clarity_corpus test_src JOIN users test_user
+                            ON test_user.id = test_src.user_id WHERE test_user.is_test_account
+                            AND test_src.id::text = (clarity_corpus.reasoning::jsonb ->> 'from_grade_of')))
            OR (source = 'live' AND outcome = 'answered' AND teacher_agreed IS NOT FALSE
-               AND answer_trusted IS NOT FALSE))
+               AND answer_trusted IS NOT FALSE
+               -- team accounts marked as tests never become training examples
+               AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE is_test_account))))
       AND length(trim(submission_text)) > 0
     ORDER BY lower(trim(submission_text)),
              (source IN ('llm_seed', 'llm_teacher')) DESC, created_at DESC
