@@ -2690,9 +2690,12 @@ def _discussion_dict(
 
     author_obj = None
     author_is_paid = False
+    author_tier = "starter"
     if d.user:
         name = d.user.name or "Member"
-        author_is_paid = bool(_get_user_voo_tier(d.user, db=db).get("is_paid"))
+        tier_info = _get_user_voo_tier(d.user, db=db)
+        author_is_paid = bool(tier_info.get("is_paid"))
+        author_tier = str(tier_info.get("tier") or ("pro" if author_is_paid else "starter"))
         role_val = getattr(d.user, 'role', '') or ''
         is_staff = bool(
             getattr(d.user, 'is_staff', False)
@@ -2709,6 +2712,7 @@ def _discussion_dict(
             "is_staff": is_staff,
             "total_chops": d.user.total_chops or 0,
             "is_paid": author_is_paid,
+            "tier": author_tier,
         }
 
     quoted_dict = None
@@ -2768,6 +2772,7 @@ def _discussion_dict(
         "has_takeaways": has_valid_takeaways,
         "is_question": is_q_post,
         "author_is_paid": author_is_paid,
+        "author_tier": author_tier,
         "type": post_type_val,
         "analysis_id": getattr(d, 'analysis_id', None),
         "analysis_goal": getattr(d, 'analysis_goal', None),
@@ -2865,6 +2870,7 @@ class VotePollRequest(BaseModel):
 
 class SpiceDiscussionRequest(BaseModel):
     content: str
+    title: Optional[str] = None
 
 
 class CreateReplyRequest(BaseModel):
@@ -4001,6 +4007,14 @@ def get_discussion(
                 "username": getattr(r.user, 'username', '') or '',
                 "role": getattr(r.user, 'role', '') or '',
                 "is_bot": is_bot,
+                "is_staff": bool(
+                    not is_bot
+                    and (
+                        getattr(r.user, 'is_staff', False)
+                        or getattr(r.user, 'is_admin', False)
+                        or (getattr(r.user, 'role', '') or '').lower() in ('admin', 'moderator', 'lavoo_team')
+                    )
+                ),
                 "total_chops": r.user.total_chops or 0,
                 "is_paid": bool(
                     (getattr(r.user, 'subscription_status', '') or '').strip().lower()
@@ -5075,7 +5089,8 @@ async def spice_discussion(
     if not content_text:
         raise HTTPException(status_code=400, detail="Spice insight content cannot be empty")
 
-    if _contains_derogatory_content(content_text):
+    title_text = (body.title or "").strip()[:120]
+    if _contains_derogatory_content(content_text) or (title_text and _contains_derogatory_content(title_text)):
         raise HTTPException(
             status_code=422,
             detail="Your spice contains language that isn't allowed in the Lavoo Build Room. Please review your content and try again."
@@ -5088,7 +5103,7 @@ async def spice_discussion(
     spiced_post = CommunityDiscussion(
         channel_id=d.channel_id,
         user_id=current_user.id,
-        title=d.title[:80],
+        title=title_text or d.title[:80],
         content=content_text,
         tags=d.tags or [],
         post_type="spiced",
@@ -5254,16 +5269,23 @@ async def retrigger_voo_for_discussion(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Staff/admin trigger to generate Voo's Angle for an unanswered or skipped discussion."""
+    """Team or eligible post-author trigger to generate Voo's Angle for an unanswered or skipped discussion."""
+    d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Discussion not found")
+
     is_team = bool(getattr(current_user, "is_admin", False) or getattr(current_user, "is_staff", False))
+    is_author = d.user_id == current_user.id
     if not is_team:
-        raise HTTPException(status_code=403, detail="Only Lavoo team members can retrigger Voo")
+        if not is_author:
+            raise HTTPException(status_code=403, detail="Only the post author or Lavoo team can retrigger Voo")
+        is_eligible, limit_reason = check_voo_angle_eligibility(current_user, db)
+        if not is_eligible:
+            raise HTTPException(status_code=403, detail=limit_reason or "Daily Voo limit reached")
 
     recovered = await recover_skipped_voo_posts(db=db, post_ids=[discussion_id])
     db.expire_all()
     d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
-    if not d:
-        raise HTTPException(status_code=404, detail="Discussion not found")
     return {
         "success": bool(recovered or d.voo_reply_id),
         "discussion_id": discussion_id,
