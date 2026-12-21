@@ -1107,7 +1107,7 @@ async def run_scheduled_voo_bot_job():
     await asyncio.sleep(12)
     try:
         from database.pg_connections import SessionLocal
-        from api.routes.community.community import recover_skipped_voo_posts
+        from api.routes.community.community import recover_missing_voo_summaries, recover_skipped_voo_posts
         raw_ids = os.getenv("VOO_RECOVERY_POST_IDS", "244")
         target_ids = [int(tok.strip()) for tok in raw_ids.split(",") if tok.strip().isdigit()]
         if target_ids:
@@ -1115,6 +1115,13 @@ async def run_scheduled_voo_bot_job():
                 recovered = await recover_skipped_voo_posts(db=db, post_ids=target_ids)
                 if recovered:
                     logger.info("[voo-bot-job] Startup recovery posted Voo's Angle for posts: %s", recovered)
+        raw_sum_ids = os.getenv("VOO_SUMMARY_RECOVERY_POST_IDS", "246,239")
+        sum_target_ids = [int(tok.strip()) for tok in raw_sum_ids.split(",") if tok.strip().isdigit()]
+        if sum_target_ids:
+            with SessionLocal() as db:
+                recovered_sum = await recover_missing_voo_summaries(db=db, post_ids=sum_target_ids)
+                if recovered_sum:
+                    logger.info("[voo-bot-job] Startup recovery generated Voo's Summary for posts: %s", recovered_sum)
     except Exception as exc:
         logger.warning("[voo-bot-job] Startup recovery check error: %s", exc)
 
