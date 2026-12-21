@@ -92,3 +92,55 @@ def build_founder_context(db: Session, user_id: Optional[int], has_answers: bool
                 "don't refer to this section by name.)\n" + "\n".join(lines)
             )
     return "\n\n".join(parts)
+
+
+def past_checkups_v35(db: Session, user_id: Optional[int]) -> str:
+    """PAST CHECK-UPS for the version 3.5 OWNER NOTES (prompt pack, Step 1b):
+    up to 3 of this person's own check-ups, newest first, with how many
+    Missions they finished and what they wrote after each one (a reflection
+    only for a finished Mission, cut to 300 characters). Never another
+    member's. Empty when there are none or the lookup fails."""
+    # 1. Nothing to look up without a person.
+    if not user_id:
+        return ""
+    try:
+        past = (
+            db.query(BusinessAnalysis)
+            .filter(BusinessAnalysis.user_id == user_id)
+            .order_by(BusinessAnalysis.created_at.desc())
+            .limit(MAX_PAST_ANALYSES)
+            .all()
+        )
+    except Exception as e:
+        logger.warning(f"[founder_context] past check-ups lookup failed for user {user_id}: {e}")
+        db.rollback()
+        return ""
+    entries = []
+    for a in past:
+        # 2. The problem that check-up found; skip one without it.
+        title = ((_as_obj(a.primary_bottleneck, {}) or {}).get("title") or "").strip()
+        if not title:
+            continue
+        # 3. Missions finished, and where they stopped.
+        roadmap = _as_obj(a.execution_roadmap, []) or []
+        tasks = [str(t) for phase in roadmap if isinstance(phase, dict) for t in (phase.get("tasks") or [])]
+        progress = _as_obj(a.user_progress, {}) or {}
+        done_ids = _as_obj(progress.get("completed_actions"), []) or []
+        done = len(done_ids)
+        total = len(tasks) or 7
+        stopped = "finished" if done >= total else (tasks[done].split(":")[0][:60] if done < len(tasks) else f"Mission {done + 1}")
+        when = a.created_at.date().isoformat() if a.created_at else "earlier"
+        lines = [f'- {when}: the problem was "{title}". Missions finished: {done} of {total}. Stopped at: {stopped}.']
+        # 4. What they wrote after each finished Mission (300 characters at most).
+        reflections = _as_obj(progress.get("reflections"), {}) or {}
+        notes = []
+        for step_id in done_ids:
+            text = str(reflections.get(step_id) or "").strip()
+            if text:
+                day = str(step_id).rsplit("_", 1)[-1]
+                name = tasks[int(day) - 1].split(":")[0][:40] if day.isdigit() and int(day) <= len(tasks) else f"Mission {day}"
+                notes.append(f'{name}: "{text[:300]}"')
+        if notes:
+            lines.append("  What they wrote after each Mission: " + "; ".join(notes))
+        entries.append("\n".join(lines))
+    return "\n".join(entries)

@@ -547,6 +547,10 @@ class BusinessAnalysis(Base):
     voo_insight = deferred(Column(Text, nullable=True))
     voo_insight_line = deferred(Column(Text, nullable=True))
     voo_insight_type = deferred(Column(String(40), nullable=True))
+    # The version 3.5 check-up (checkup_v35.py): business, title, primary,
+    # secondary, stop, plans (3 stages), missions (7, with steps and tools),
+    # kind, about, market, signal_topics, notes. Empty for older check-ups.
+    checkup = deferred(Column(JSON, nullable=True))
 
     # Admin Monitoring Fields
     confidence_score = Column(Integer, nullable=True)  # 0-100 confidence score

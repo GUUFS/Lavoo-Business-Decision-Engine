@@ -1440,6 +1440,8 @@ def run_heavy_schema_migrations():
                 db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight TEXT"))
                 db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_line TEXT"))
                 db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS voo_insight_type VARCHAR(40)"))
+                # The version 3.5 check-up (stages, seven Missions with steps and tools).
+                db.execute(text("ALTER TABLE business_analyses ADD COLUMN IF NOT EXISTS checkup JSON"))
             except Exception as e:
                 logger.warning(f"Failed to add recommendation mode / voo_insight columns: {e}")
 

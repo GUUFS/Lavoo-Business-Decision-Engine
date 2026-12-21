@@ -23,6 +23,14 @@ from decision_engine import guest_checkup
 from decision_engine.agentic_analyzer import AgenticAnalyzer
 from tests.test_guest_checkup import _parse, _stream_request, make_user
 
+
+@pytest.fixture(autouse=True)
+def _older_pipeline(monkeypatch):
+    """These tests time the older pipeline's stages, which stays available
+    as the way back (LAVOO_CHECKUP_PROMPTS=3.4). The version 3.5 pipeline
+    has its own tests (test_checkup_v35.py)."""
+    monkeypatch.setenv("LAVOO_CHECKUP_PROMPTS", "3.4")
+
 PRIMARY = {"primary_bottleneck": {"title": "Slow follow-up", "description": "d", "consequence": "c"},
            "strategic_priority": "Reply fast", "what_to_stop": "Stop waiting", "recommendation_mode": "automation_stack"}
 SECONDARY = {"secondary_constraints": [{"title": "No CRM", "description": "Leads live in DMs"}]}

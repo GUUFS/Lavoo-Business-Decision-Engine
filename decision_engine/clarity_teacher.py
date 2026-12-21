@@ -34,6 +34,7 @@ from database.pg_models import ClarityCorpus, ClarityTeacherCall, ClarityTeacher
 from decision_engine.clarity_engine import _TRUSTED_FILTER as _TRUSTED_SQL
 from decision_engine.clarity_engine import FOUNDER_TRUSTED_SQL as _FOUNDER_SQL
 from decision_engine.clarity_reasoner import classify_question
+from decision_engine.question_grader import teacher_verdict
 
 logger = logging.getLogger(__name__)
 
@@ -204,9 +205,12 @@ def _run_note(db: Session, run: ClarityTeacherRun, counts: dict) -> str:
 def _existing_teacher_row(db: Session, submission_text: str):
     """Return the LLM's earlier verdict on this exact prompt (seed or teacher
     row), or None. Lets a run reuse that answer instead of paying for a new call."""
+    # Only verdicts made under the version 3.5 rule are reused: older ones
+    # asked for numbers, which the new rule never does.
     return db.execute(text("""
         SELECT needs_clarification, questions FROM clarity_corpus
         WHERE source IN ('llm_seed', 'llm_teacher') AND lower(submission_text) = lower(:t)
+          AND reasoning::jsonb ->> 'rule' = '3.5'
         LIMIT 1
     """), {"t": submission_text}).mappings().first()
 
@@ -314,7 +318,8 @@ async def _review_candidates(db: Session, limit: int, run_id: int, counts: dict)
             else:
                 called_llm = True
                 counts["llm_calls"] += 1
-                verdict = await analyzer.generate_clarifying_questions(prompt)
+                # The version 3.5 teacher prompt: start or ask, and what is missing.
+                verdict = await teacher_verdict(db, prompt, _question_texts(c.get("questions")) if c["needs_clarification"] else [])
                 if verdict.get("error"):
                     # Leave the row unreviewed so the next run retries it.
                     counts["errors"] += 1
@@ -325,17 +330,23 @@ async def _review_candidates(db: Session, limit: int, run_id: int, counts: dict)
 
             # 3. Did the micromodel make the same call (ask / don't ask)?
             #    And when both ask, did it ask the same things?
+            #    Since the 3.5 pack the wording is not scored: when both ask,
+            #    they must ask for the same missing thing (one fixed line each).
             same_call = bool(verdict["needs_clarification"]) == bool(c["needs_clarification"])
             match = None
             if same_call and c["needs_clarification"]:
-                match = question_match(_question_texts(c.get("questions")), _question_texts(verdict.get("questions")))
+                mine = {q.get("gap_type") for q in (c.get("questions") or []) if isinstance(q, dict) and q.get("gap_type")}
+                theirs = {q.get("gap_type") for q in (verdict.get("questions") or []) if isinstance(q, dict) and q.get("gap_type")}
+                # An older decision saved no missing thing: only the call is compared.
+                match = (1.0 if mine & theirs else 0.0) if mine and theirs else None
             agreed = same_call and (match is None or match >= QUESTION_MATCH_THRESHOLD)
 
             # 4. Save the LLM's answer as a new trusted example the
             #    micromodel can copy next time.
             if not existing:
                 questions = [
-                    {"id": q.get("id") or f"q{i+1}", "question": q["question"], "gap_type": classify_question(q["question"])}
+                    {"id": q.get("id") or f"q{i+1}", "question": q["question"],
+                     "gap_type": q.get("gap_type") or classify_question(q["question"])}
                     for i, q in enumerate(verdict.get("questions") or [])
                     if q.get("question")
                 ]
@@ -345,7 +356,7 @@ async def _review_candidates(db: Session, limit: int, run_id: int, counts: dict)
                     gap_types=[q["gap_type"] for q in questions],
                     questions=questions,
                     source="llm_teacher",
-                    reasoning={"reviewed_live_id": c["id"], "micromodel_agreed": agreed},
+                    reasoning={"reviewed_live_id": c["id"], "micromodel_agreed": agreed, "rule": "3.5"},
                 )
                 db.add(row)
                 db.flush()

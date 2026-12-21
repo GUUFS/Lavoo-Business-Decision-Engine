@@ -18,7 +18,8 @@ from unittest.mock import patch
 from database.pg_models import ClarityCorpus, ClarityTeacherCall
 from decision_engine import clarity_teacher
 from decision_engine.clarity_engine import _decide, _precedent_fits
-from decision_engine.clarity_reasoner import build_questions, extract_facts, reason
+from decision_engine.clarity_reasoner import START_ASK_LINES, build_questions, extract_facts, reason
+from tests.fake_teacher import TeacherLLM
 
 CREATOR_PROMPT = (
     "I am a content creator. I create content across various aspects of life. I would want a way for "
@@ -105,7 +106,7 @@ def test_borrowed_wording_that_fits_as_well_is_used():
 
 # ── The teacher ─────────────────────────────────────────────────────────────
 
-class FakeAnalyzer:
+class FakeAnalyzer(TeacherLLM):
     """The teacher's LLM: answers every prompt with `verdict`."""
 
     def __init__(self, verdict):
@@ -115,12 +116,12 @@ class FakeAnalyzer:
         return self.verdict
 
 
-def _live_decision(db, questions):
-    """A blended live decision that asked `questions`, old enough to check."""
+def _live_decision(db, questions, gap=None):
+    """A live decision that asked `questions` (for what is missing: `gap`), old enough to check."""
     row = ClarityCorpus(
-        submission_text=CREATOR_PROMPT, needs_clarification=True, gap_types=[], source="live",
-        questions=[{"id": f"q{i}", "question": q} for i, q in enumerate(questions)],
-        decision_path="blend", confidence=0.8, created_at=datetime.now(UTC) - timedelta(hours=1),
+        submission_text=CREATOR_PROMPT, needs_clarification=True, gap_types=[gap] if gap else [], source="live",
+        questions=[{"id": f"q{i}", "question": q, "gap_type": gap} for i, q in enumerate(questions)],
+        decision_path="reasoner", confidence=0.8, created_at=datetime.now(UTC) - timedelta(hours=1),
     )
     db.add(row)
     db.flush()
@@ -136,25 +137,22 @@ def _run_teacher(db, verdict):
         return asyncio.run(clarity_teacher.run_teacher_batch(db, limit=5))
 
 
-LLM_CREATOR_VERDICT = {"needs_clarification": True, "questions": [
-    {"question": "What specific topics or niche do you focus on, and who is your target audience?"},
-    {"question": "Which platforms do you publish on, and how big is your audience there?"},
-]}
+# Since the 3.5 prompt pack, asking is judged on WHAT is missing, not on wording.
+LLM_ASKS_WHAT_THEY_DO = {"needs_clarification": True, "missing": "what they do"}
 
 
-def test_teacher_disagrees_when_the_question_is_off_topic(db):
-    _live_decision(db, ["What indicator would you use to measure success?"])
-    result = _run_teacher(db, LLM_CREATOR_VERDICT)
+def test_teacher_disagrees_when_it_asks_for_a_different_missing_thing(db):
+    _live_decision(db, [START_ASK_LINES["what they need"]], gap="what they need")
+    result = _run_teacher(db, LLM_ASKS_WHAT_THEY_DO)
     call = db.query(ClarityTeacherCall).filter_by(run_id=result["run_id"]).one()
     assert call.micromodel_asked and call.llm_asked          # both said "ask"...
     assert call.question_match < clarity_teacher.QUESTION_MATCH_THRESHOLD
-    assert call.agreed is False                              # ...but not the same questions
-    assert call.micromodel_questions == ["What indicator would you use to measure success?"]
+    assert call.agreed is False                              # ...but for different things
 
 
-def test_teacher_agrees_when_the_questions_match(db):
-    _live_decision(db, [q["question"] for q in build_questions(reason(CREATOR_PROMPT))])
-    result = _run_teacher(db, LLM_CREATOR_VERDICT)
+def test_teacher_agrees_when_both_ask_for_the_same_thing(db):
+    _live_decision(db, [START_ASK_LINES["what they do"]], gap="what they do")
+    result = _run_teacher(db, LLM_ASKS_WHAT_THEY_DO)
     call = db.query(ClarityTeacherCall).filter_by(run_id=result["run_id"]).one()
     assert call.question_match >= clarity_teacher.QUESTION_MATCH_THRESHOLD
     assert call.agreed is True
