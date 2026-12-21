@@ -548,5 +548,53 @@ def test_voo_angle_savepoint_and_stale_scheduled_recovery():
         db.refresh(post2)
         assert post2.voo_status == "skipped"
         assert post2.voo_scheduled_for is None
+
+        # 3. Preview parser strips "Hey @handle." greeting cleanly so folded card shows real opening sentence
+        preview_first, preview_test = community_routes._extract_voo_preview_parts(
+            "Hey @kingsleyudochukwuopara.\n\nUbuntu runs many servers because it is stable.\n\nTHE VOO TEST\nTry it locally today."
+        )
+        assert preview_first == "Ubuntu runs many servers because it is stable."
+        assert preview_test == "Try it locally today."
+
+        # 4. Transient empty LLM response keeps a fresh post scheduled for retry (and disables web search on attempt 2)
+        post3 = CommunityDiscussion(
+            channel_id=ch.id,
+            user_id=member.id,
+            title="WHO OWNS THE ROBOTS?",
+            content="Elon Musk says work is optional. If robots do most work, who benefits?",
+            post_type="questions",
+            voo_status="scheduled",
+            voo_scheduled_for=datetime.now(timezone.utc),
+        )
+        db.add(post3)
+        db.commit()
+        seen_web_search = []
+
+        def fake_transient_fail(system_prompt, user_prompt, mode="angle", use_web_search=None, **kwargs):
+            if mode == "question_check":
+                return json.dumps({"asks": True, "distress": False}), "grok-4.3"
+            seen_web_search.append(use_web_search)
+            return None, None
+
+        with patch.object(community_routes, "_call_voo_llm", side_effect=fake_transient_fail):
+            ok3 = asyncio.run(community_routes._process_single_voo_reply(post3.id, db, voo_user=bot))
+
+        assert ok3 is False
+        assert seen_web_search == [None, False, False]
+        db.refresh(post3)
+        assert post3.voo_status == "scheduled"
+
+        # 5. Recovery helper generates Voo's Angle for a skipped post with no Voo reply, then becomes idempotent
+        post3.voo_status = "skipped"
+        db.commit()
+        with patch.object(community_routes, "_call_voo_llm", side_effect=fake_voo):
+            rec = asyncio.run(community_routes.recover_skipped_voo_posts(db, [post3.id]))
+            assert rec == [post3.id]
+            db.refresh(post3)
+            assert post3.voo_status == "completed"
+            assert post3.voo_reply_id is not None
+
+            rec_again = asyncio.run(community_routes.recover_skipped_voo_posts(db, [post3.id]))
+            assert rec_again == []
     finally:
         db.close()

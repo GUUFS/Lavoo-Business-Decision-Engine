@@ -678,14 +678,16 @@ def _generate_voo_angle_reply(
     retry_note = ""
     last_soft_candidate: Optional[Tuple[dict, Optional[str], List[str]]] = None
 
-    # Attempt 1 & 2 on primary provider; Attempt 3 on backup provider if hard failure persists.
+    # Attempt 1 on primary provider (with configured web search);
+    # Attempt 2 retries primary WITHOUT web_search (avoids tool timeouts on current-event posts);
+    # Attempt 3 fails over to backup provider (`nvidia`) without web_search.
     attempts_plan = [
-        ("primary", None),
-        ("primary_retry", None),
-        ("backup", "nvidia"),
+        ("primary", None, None),
+        ("primary_retry", None, False),
+        ("backup", "nvidia", False),
     ]
 
-    for attempt_idx, (stage_name, provider_override) in enumerate(attempts_plan, start=1):
+    for attempt_idx, (stage_name, provider_override, web_search_override) in enumerate(attempts_plan, start=1):
         user_prompt = _render_voo_template(
             user_template,
             {**base_values, "retry_note": retry_note},
@@ -696,6 +698,7 @@ def _generate_voo_angle_reply(
             mode="angle",
             temperature=0.6 if attempt_idx == 1 else 0.4,
             max_tokens=1500,
+            use_web_search=web_search_override,
             primary_provider=provider_override,
         )
         if not raw_content:
@@ -1136,7 +1139,7 @@ def _ensure_voo_angle_log_columns(db: Session) -> None:
 
 
 def _mark_stale_scheduled_skipped(db: Session, discussion_id: int, reason: str) -> None:
-    """Prevent permanently wedged `scheduled` discussions after repeated crashes or timeouts."""
+    """Retry transient failures briefly, then mark permanently skipped if stuck >= 15m or >= 3 failures."""
     try:
         with _VOO_INFLIGHT_LOCK:
             fail_count = _VOO_FAILURE_COUNTS.get(discussion_id, 0) + 1
@@ -1148,7 +1151,7 @@ def _mark_stale_scheduled_skipped(db: Session, discussion_id: int, reason: str) 
         ref_ts = d_stale.voo_scheduled_for or d_stale.created_at
         if ref_ts and ref_ts.tzinfo is None:
             ref_ts = ref_ts.replace(tzinfo=timezone.utc)
-        stale_by_age = bool(ref_ts and (now_utc - ref_ts) >= timedelta(minutes=10))
+        stale_by_age = bool(ref_ts and (now_utc - ref_ts) >= timedelta(minutes=15))
         if fail_count >= 3 or stale_by_age:
             d_stale.voo_status = "skipped"
             d_stale.voo_scheduled_for = None
@@ -1158,6 +1161,13 @@ def _mark_stale_scheduled_skipped(db: Session, discussion_id: int, reason: str) 
             logger.warning(
                 f"[voo-bot] Marked stuck discussion {discussion_id} as skipped "
                 f"(failures={fail_count}, stale_by_age={stale_by_age}, reason={reason})"
+            )
+        else:
+            d_stale.voo_scheduled_for = now_utc + timedelta(seconds=90)
+            db.commit()
+            logger.info(
+                f"[voo-bot] Rescheduled discussion {discussion_id} for retry in 90s "
+                f"(failure={fail_count}/3, reason={reason})"
             )
     except Exception as exc:
         logger.warning(f"[voo-bot] Failed marking stale discussion {discussion_id} skipped: {exc}")
@@ -1366,14 +1376,19 @@ def _process_single_voo_reply_sync(discussion_id: int, db: Session, voo_user: Op
 
         if not angle_data:
             logger.warning(f"[voo-bot] Voo angle generation failed or timed out for discussion {d.id}")
-            d.voo_status = "skipped"
-            db.commit()
+            _mark_stale_scheduled_skipped(db, d.id, reason="empty_or_invalid_angle_data")
             return False
 
         if not angle_data.get("respond"):
-            logger.info(f"[voo-bot] Voo angle skipped for discussion {d.id}. Reasoning: {angle_data.get('reasoning')}")
-            d.voo_status = "skipped"
-            db.commit()
+            decline_reason = str(angle_data.get("decline_reason") or "").strip().lower()
+            if decline_reason in ("scam", "abuse", "harmful") or (decline_reason == "spam" and not is_question_or_ask):
+                logger.info(f"[voo-bot] Voo angle skipped for discussion {d.id}. Reasoning: {angle_data.get('reasoning')}")
+                d.voo_status = "skipped"
+                d.voo_scheduled_for = None
+                db.commit()
+                return False
+            logger.warning(f"[voo-bot] Question {d.id} declined with reason='{decline_reason}'; keeping scheduled for retry")
+            _mark_stale_scheduled_skipped(db, d.id, reason=f"declined:{decline_reason}")
             return False
 
         angle_body = angle_data.get("angle", "").strip()
@@ -1582,6 +1597,55 @@ async def cron_process_pending_voo_replies(db: Session):
         except Exception as e:
             logger.error(f"[voo-bot] Failed processing discussion {d.id} in cron: {e}", exc_info=True)
             db.rollback()
+
+
+async def recover_skipped_voo_posts(db: Session, post_ids: Sequence[int]) -> List[int]:
+    """
+    Idempotently generate Voo's Angle for specific unanswered/skipped discussions
+    (no-op whenever a Voo reply already exists or the thread is resolved).
+    """
+    recovered: List[int] = []
+    if not post_ids:
+        return recovered
+    try:
+        voo_user = ensure_voo_bot_user(db)
+    except Exception as exc:
+        logger.warning(f"[voo-recovery] Failed ensuring voo bot user: {exc}")
+        return recovered
+
+    for pid in post_ids:
+        try:
+            d = db.query(CommunityDiscussion).filter_by(id=int(pid)).first()
+            if not d or d.is_resolved:
+                continue
+            existing = (
+                db.query(DiscussionReply.id)
+                .filter_by(discussion_id=d.id, user_id=voo_user.id)
+                .first()
+            )
+            if existing or d.voo_reply_id is not None:
+                if existing and d.voo_reply_id is None:
+                    d.voo_reply_id = existing[0]
+                    d.voo_status = "completed"
+                    db.commit()
+                continue
+
+            with _VOO_INFLIGHT_LOCK:
+                _VOO_FAILURE_COUNTS.pop(d.id, None)
+            d.voo_status = "scheduled"
+            d.voo_scheduled_for = datetime.now(timezone.utc)
+            db.commit()
+
+            posted = await _process_single_voo_reply(discussion_id=d.id, db=db, voo_user=voo_user)
+            if posted:
+                recovered.append(d.id)
+        except Exception as exc:
+            logger.warning(f"[voo-recovery] Recovery failed for discussion {pid}: {exc}")
+            try:
+                db.rollback()
+            except Exception:
+                pass
+    return recovered
 
 
 def _fast_voo_angle_worker_sync(discussion_id: int) -> bool:
@@ -2477,8 +2541,13 @@ def _extract_voo_preview_parts(text: str) -> Tuple[str, Optional[str]]:
         raw_test = re.sub(r"\s+", " ", match.group(1)).strip()
         test_line = raw_test or None
 
-    # Strip a single leading @handle prefix so the preview bar surfaces Voo's claim immediately
-    headline_src = re.sub(r"^(?:@[A-Za-z0-9_.-]+\s+)+", "", main_text).strip() or main_text
+    # Strip leading greeting ("Hey @handle.", "@handle") so feed preview surfaces Voo's claim first
+    headline_src = re.sub(
+        r"^(?:(?:hey|hello|hi)\s+)?(?:@[A-Za-z0-9_.-]+|builder|founder)[.,!:]*\s+",
+        "",
+        main_text,
+        flags=re.IGNORECASE,
+    ).strip() or main_text
     paragraphs = [p.strip() for p in re.split(r"\n+", headline_src) if p.strip()]
     first_para = re.sub(r"\s+", " ", paragraphs[0]).strip() if paragraphs else ""
     if len(first_para) > 88:
@@ -3478,7 +3547,7 @@ async def get_discussions(
         search_tag = hashlib.md5(search_q_lower.encode("utf-8")).hexdigest()[:10] if search_q_lower else "none"
         saved_tag = f"u{current_user.id}" if (use_saved_only and current_user) else ("anon" if use_saved_only else "0")
         cache_key = (
-            f"community:discussions:geo:{geo_bucket}:vis:{vis_scope}:ch:{channel_id}"
+            f"community:discussions:vp2:geo:{geo_bucket}:vis:{vis_scope}:ch:{channel_id}"
             f":top:{topic_filter or 'all'}:q:{search_tag}:sav:{saved_tag}:lim:{limit}:off:{offset}"
         )
         cached = await get_cached(cache_key)
@@ -5177,6 +5246,30 @@ async def reply_to_discussion(
         "created_at": reply.created_at.isoformat() if reply.created_at else None,
         "sub_replies": [],
     }}
+
+
+@router.post("/discussions/{discussion_id}/retrigger-voo")
+async def retrigger_voo_for_discussion(
+    discussion_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Staff/admin trigger to generate Voo's Angle for an unanswered or skipped discussion."""
+    is_team = bool(getattr(current_user, "is_admin", False) or getattr(current_user, "is_staff", False))
+    if not is_team:
+        raise HTTPException(status_code=403, detail="Only Lavoo team members can retrigger Voo")
+
+    recovered = await recover_skipped_voo_posts(db=db, post_ids=[discussion_id])
+    db.expire_all()
+    d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Discussion not found")
+    return {
+        "success": bool(recovered or d.voo_reply_id),
+        "discussion_id": discussion_id,
+        "voo_status": d.voo_status,
+        "voo_reply_id": d.voo_reply_id,
+    }
 
 
 @router.patch("/discussions/{discussion_id}/resolve")
