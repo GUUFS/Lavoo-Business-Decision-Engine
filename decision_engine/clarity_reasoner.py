@@ -42,7 +42,7 @@ _INDUSTRY_WORDS = {
     "bar", "lounge", "kitchen", "meal prep", "beauty", "nails", "makeup",
     "skincare brand", "candles", "soap", "art", "music", "film", "media",
     "marketing agency", "web design", "it services", "security", "solar",
-    "agriculture", "agro", "fish", "livestock", "cosmetic", "thrift",
+    "agriculture", "agro", "agri", "agribusiness", "agric", "fish", "livestock", "cosmetic", "thrift",
     "kids", "baby", "pet", "pets", "vet", "pharma", "health", "wellness",
     "edtech", "proptech", "insurance", "lending", "microfinance", "b2b",
     "d2c", "dtc", "subscription box", "dropshipping", "wholesale", "retail",
@@ -92,7 +92,7 @@ _BROAD_SCOPE_RE = re.compile(
 # after "start a/an", up to "for", "in", "at" or the end of the sentence.
 _IDEA_RE = re.compile(
     r"\b(?:start(?:ing)?|launch(?:ing)?|open(?:ing)?|set(?:ting)? up|develop(?:ing)?|build(?:ing)?|creat(?:e|ing)|mak(?:e|ing))\s+(?:a|an|my|our)\s+(?:new\s+)?"
-    r"([a-z][a-z\s&'-]{2,50}?)(?=\s+(?:for|in|at|to|with|that|which|so)\b|[,.;!?]|$)",
+    r"([a-z][a-z\s&'-]{2,50}?)(?=\s+(?:for|in|at|to|with|that|which|so|but|and|because|yet)\b|[,.;!?]|$)",
     re.I,
 )
 
@@ -101,6 +101,17 @@ _IDEA_RE = re.compile(
 _NICHE_UNKNOWN_RE = re.compile(
     r"\b(?:which|what) niche\b|\b(?:don'?t|do not|not sure|unsure|no idea)\s+(?:i\s+)?(?:know\s+)?(?:about\s+)?"
     r"(?:the|which|what|my|a)\s+(?:niche|genre|audience|market)\b",
+    re.I,
+)
+
+# "I am yet to settle on the exact product", "not sure what to sell": the
+# kind of business is there but the product isn't picked (18 December 2026:
+# an agri-business prompt was asked for monthly revenue it can't have yet).
+_PRODUCT_UNKNOWN_RE = re.compile(
+    r"\b(?:yet to|have(?:n'?t| not)(?: yet)?|not yet|still(?: trying to)?|can'?t|cannot|don'?t know (?:how to)?|not sure (?:how to)?|unsure (?:how to)?)\s+"
+    r"(?:\w+\s+){0,2}?(?:settle|decide|choose|chose|chosen|pick|select|figure)\w*\s+(?:on\s+|out\s+)?(?:\w+\s+){0,3}?"
+    r"(?:products?|items?|crops?|what to (?:sell|deal|offer|make|grow))\b"
+    r"|\b(?:not sure|unsure|no idea|don'?t know)\s+(?:about\s+)?(?:what|which)\s+(?:\w+\s+){0,2}?(?:to sell|products?|to deal in|to deal on|to grow|to make)\b",
     re.I,
 )
 
@@ -222,8 +233,10 @@ _PROBLEM_TYPES = [
     # Starting something new, including building a product ("I want to
     # develop a game", "planning to build an app") and not knowing the niche yet.
     ("start", re.compile(r"\b(?:start(?:ing)? a (?:new )?(?:business|company|startup)|want to start|business idea|launch(?:ing)? (?:a|my) (?:first|new)|which business (?:to|should)"
-                         r"|(?:want|plan(?:ning)?|hope|going|trying) to (?:develop|build|create|make|launch|open|design) (?:a|an|my|our) (?:new |first |own )?"
+                         r"|(?:want|plan(?:ning)?|hope|going|trying) to (?:develop|build|create|make|launch|open|design|set up) (?:a|an|my|our) (?:new |first |own )?(?:[a-z-]+ ){0,2}?"
                          r"(?:game|mobile game|video game|app|software|platform|product|brand|startup|business|company|website|saas|marketplace|store|shop|course|ebook)\b"
+                         # "want to open a restaurant": opening "a/an" thing is new; a second branch is not.
+                         r"|(?:want|plan(?:ning)?|hop(?:e|ing)|going|trying|about) to (?:open|start|set up|launch) (?:a|an) (?!(?:second|third|another|new branch|branch|location|outlet)\b)[a-z]+"
                          r"|(?:which|what) niche|(?:don'?t|do not|not sure|unsure)\s+(?:i\s+)?(?:know\s+)?(?:the|which|what|my)\s+niche)\b", re.I)),
     ("decline", re.compile(r"\b(?:dropp?(?:ed|ing)|declin\w*|fell|falling|down by|went down|reduced|reducing|slow(?:ed|ing)? down|dead|dried up|losing (?:customers|sales|money)|going down|sales are down|revenue is down|stopped buying)\b", re.I)),
     ("conversion", re.compile(r"\b(?:convert\w*|conversion|nobody buys|no one buys|not buying|visit\w* but|traffic but|views but|abandon\w*|checkout)\b", re.I)),
@@ -322,6 +335,7 @@ def extract_facts(text: str) -> dict:
     # 7d. Choosing between business ideas ("I have 3 ideas", "which business idea").
     idea_choice = bool(_IDEAS_RE.search(text))
     niche_unknown = bool(_NICHE_UNKNOWN_RE.search(text))
+    product_unknown = bool(_PRODUCT_UNKNOWN_RE.search(text))
     # 7e. A new business idea they name ("a laundry pickup service").
     idea_match = _IDEA_RE.search(text)
     idea = idea_match.group(1).strip() if idea_match else None
@@ -338,6 +352,7 @@ def extract_facts(text: str) -> dict:
         "idea": idea,
         "idea_choice": idea_choice,
         "niche_unknown": niche_unknown,
+        "product_unknown": product_unknown,
         "content_topics": topics,
         "vague_kinds": vague_kinds,
         "vague_only": vague_only,
@@ -484,6 +499,16 @@ def reason(text: str, history: Optional[dict] = None) -> dict:
             gaps.append({"type": "missing_launch_plan", "why": "no sign yet that people will pay for any idea"})
         if not gaps:
             trace.append("The ideas, the money and what was tested are all given, so no questions are needed.")
+        return _finish(facts, gaps, trace, fuzz)
+
+    # 4b2. Starting a business whose product isn't picked yet ("an agri
+    #      business, yet to settle on the product"): no sales exist, so ask
+    #      what is on the shortlist and who would buy, then money and time.
+    if problem == "start" and facts.get("product_unknown"):
+        trace.append("A new business with the product not picked yet: ask what is on the shortlist, then money and time.")
+        gaps.append({"type": "missing_product_choice", "why": "new business, product not chosen"})
+        if not facts["money"]:
+            gaps.append({"type": "missing_idea_fit", "why": "no money or time given for a new business"})
         return _finish(facts, gaps, trace, fuzz)
 
     # 4c. Building something new whose kind is named in THIS prompt (a game,
@@ -700,6 +725,11 @@ def write_question(gap_type: str, facts: dict, problem: str) -> str:
     if gap_type == "missing_idea_context":
         return ("What kind of business are you thinking of starting: what would you sell, and to whom? "
                 "If you haven't picked one yet, what skills or experience do you have?")
+    # A new business whose product isn't picked: the shortlist and the buyers.
+    if gap_type == "missing_product_choice":
+        kind = f"{what} " if what and what not in _VAGUE_KINDS else ""
+        return (f"Which {kind}products are on your shortlist, even rough ideas, and who would you sell them to "
+                "(homes, shops, markets, other businesses)?")
     # A new idea whose niche isn't chosen: who it's for, and what they know.
     if gap_type == "missing_niche":
         if what in ("game", "games", "gaming", "mobile game", "video game"):
@@ -763,6 +793,8 @@ def classify_question(question: str) -> str:
     written by the LLM can be reused for the same gap."""
     q = question.lower()
     # Check the most specific kinds first. Anything else is a "numbers" question.
+    if re.search(r"\bon your shortlist\b", q):
+        return "missing_product_choice"
     if re.search(r"\bwho do you picture\b", q):
         return "missing_niche"
     if re.search(r"\b(which (?:one or two |one |two )?topics?|known for|your niche|main focus|focus on one|who is the person|hurting the business most|which (?:one|area|problem) (?:is )?(?:hurt|matter|cost)s? (?:you )?most)\b", q):
