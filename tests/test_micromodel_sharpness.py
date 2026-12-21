@@ -293,3 +293,27 @@ def test_improving_an_existing_business_is_not_a_new_venture():
 def test_the_niche_question_is_classified():
     from decision_engine.clarity_reasoner import classify_question
     assert classify_question(texts("I want to build an app but not sure which niche")[0]) == "missing_niche"
+
+
+# ── A new business whose product isn't picked (live check-up, 18 December 2026) ──
+
+def test_an_agri_business_with_no_product_is_asked_for_the_shortlist_not_revenue():
+    """Asked "what's one concrete number (monthly revenue...)": there is no
+    revenue yet, the founder hasn't even picked the product."""
+    prompt = "I want to open an agri business but i am yet to settle on the exact agri product to deal on"
+    result = reason(prompt)
+    assert result["facts"]["problem_types"][0] == "start"
+    qs = [q["question"] for q in build_questions(result)]
+    assert qs[0].startswith("Which agri products are on your shortlist")
+    assert "money and time a week" in qs[1]
+    assert not any("monthly revenue" in q for q in qs)
+
+
+def test_opening_a_restaurant_is_a_new_business_but_a_second_branch_is_not():
+    assert reason("I want to open a restaurant")["facts"]["problem_types"][:1] == ["start"]
+    assert "start" not in reason("I want to open a second branch of my salon")["facts"]["problem_types"]
+
+
+def test_the_shortlist_question_is_classified():
+    from decision_engine.clarity_reasoner import classify_question
+    assert classify_question(texts("I want to start a business but not sure what to sell")[0]) == "missing_product_choice"

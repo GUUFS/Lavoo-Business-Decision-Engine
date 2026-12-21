@@ -883,7 +883,7 @@ OUTPUT FORMAT (JSON only, no markdown, no leading dashes in any text value):
         {{
             "tool_name": "Exact name from the candidate list",
             "website": "Exact URL from the candidate list, or null",
-            "what_it_helps": "One concrete sentence describing what the tool does for that specific step, with no step label"
+            "what_it_helps": "One concrete sentence describing what the tool does for that specific step, with no step label, 20 words or fewer, never a copy of the step text, no formula syntax such as =AI"
         }}
     ]
 }}"""
@@ -1394,7 +1394,7 @@ STEP 1 — FEATURE-LEVEL MATCH, PER STEP
 For each numbered step, identify tools in the catalog whose Key Features / Integrates With entries directly perform the capability that specific step names. Not "this tool is in the same category" — a listed feature or integration must literally execute the required function for THAT step. If a candidate has no Key Features/Integrates With line at all, treat its description alone as insufficient to clear task_relevance >= {bars['task_relevance']}.
 
 STEP 2 — SPECIFICITY OF DESCRIPTIONS
-"what_it_helps" must describe what the tool does for THAT step in one concrete sentence, naming the specific Key Feature or integration from the catalog block that makes it a match. Do NOT start with a step label such as "Step 2:": "step_index" already says which step, and the text is shown under that step (and inside a numbered workflow, where a label reads as the wrong number). It must be unique to that step, not a generic product description.
+"what_it_helps" must describe what the tool does for THAT step in one concrete sentence, naming the specific Key Feature or integration from the catalog block that makes it a match. Do NOT start with a step label such as "Step 2:": "step_index" already says which step, and the text is shown under that step (and inside a numbered workflow, where a label reads as the wrong number). It must be unique to that step, not a generic product description. Keep it to 20 words or fewer, never repeat the step's own wording, and never write formula syntax such as "=AI" or "=SUM" (say "its AI function" instead).
 Good: "Its automated re-engagement sequences feature sends a personalised follow-up based on each contact's last action, so you never manually write or send one again."
 Bad: "A powerful automation platform that can help with re-engagement."
 
@@ -1416,7 +1416,7 @@ OUTPUT FORMAT (JSON only, no markdown):
         {{
           "tool_name": "Exact name from the catalog",
           "website": "Exact URL from the catalog or null",
-          "what_it_helps": "One concrete sentence in second person naming the documented feature used, unique to this step, with no step label.",
+          "what_it_helps": "One concrete sentence in second person naming the documented feature used, unique to this step, with no step label, 20 words or fewer, never a copy of the step text, no formula syntax such as =AI.",
           "scores": {{"task_relevance": 0, "workflow_integration": 0, "expected_impact": 0, "ease_of_implementation": 0, "cost_efficiency": 0}}
         }}
       ]
@@ -1821,9 +1821,9 @@ OUTPUT FORMAT (JSON only, no markdown). Only the ranked outline now: each plan w
 OUTPUT FORMAT (JSON only, no markdown): this one plan.
 {
     "what_to_do": [
-        "Step 1 in second person: exact action + specific output + completion signal.",
-        "Step 2 building on step 1: exact action + specific output + completion signal.",
-        "Step 3 building on step 2: exact action + specific output + completion signal."
+        "Step 1: one short plain sentence, 15 words or fewer.",
+        "Step 2, building on step 1: one short plain sentence, 15 words or fewer.",
+        "Step 3, building on step 2: one short plain sentence, 15 words or fewer."
     ],
     "why_it_matters": [
         "The metric that moves, how you will see it, and by when (numbers only as the TRUTH RULES allow).",
@@ -1838,14 +1838,16 @@ OUTPUT FORMAT (JSON only, no markdown): this one plan.
 }"""
         plan_rules = """PER-PLAN REQUIREMENTS:
 
-"what_to_do" — EXACTLY 3–5 steps (no more than 5) in second person. Each step contains:
-(a) The EXACT action to take
-(b) The SPECIFIC output or deliverable it produces
-(c) The METRIC or observable signal that confirms it is done correctly
-(d) If the action genuinely requires software to execute, NAME A SPECIFIC REAL PRODUCT by its actual name — "in Typeform", "using Zapier", "via Google Sheets" — never a generic category like "a form tool", "an automation platform", or "a spreadsheet tool". This is not optional decoration: a vague category name cannot be matched to a real recommendation downstream, a specific product name can. Only name a tool where the step genuinely needs one — steps that are a decision, a call, or manual judgment need no tool at all.
+"what_to_do" — EXACTLY 3–5 steps (no more than 5) in second person. Each step must fit in TWO lines on a phone screen:
+(a) ONE short sentence, 15 words or fewer. No semicolons, no second sentence, no "the completion signal is" clause.
+(b) Plain everyday words a busy owner understands at a glance: start with the verb ("List", "Call", "Post", "Ask").
+(c) Say the action and its concrete result in the same few words ("List 10 agri products you could sell" — the number makes "done" obvious).
+(d) No formula syntax or code: never write "=AI", "=SUM" or similar. If the action genuinely requires software to execute, NAME A SPECIFIC REAL PRODUCT by its actual name — "in Typeform", "using Zapier", "via Google Sheets" — never a generic category like "a form tool", "an automation platform", or "a spreadsheet tool". This is not optional decoration: a vague category name cannot be matched to a real recommendation downstream, a specific product name can. Only name a tool where the step genuinely needs one — steps that are a decision, a call, or manual judgment need no tool at all.
 Steps are SEQUENTIAL — each builds on the previous and assumes its completion.
-Good: "Build a 3-question post-purchase survey in Typeform targeting the moment of highest engagement — the confirmation page — and set a 24-hour trigger in Zapier to email it to every buyer automatically. Review the first 20 responses to identify the top two unmet expectations."
-Bad: "Collect customer feedback using a form tool."
+Good: "Send a 3-question Typeform survey to your last 20 buyers."
+Good: "Write your top 10 product ideas in one Google Sheet."
+Bad (too long): "Open a blank Google Doc titled 'List A' and spend exactly 45 minutes listing every product you have considered; the completion signal is when you reach the bottom of the page."
+Bad (too vague): "Collect customer feedback using a form tool."
 
 "why_it_matters" — EXACTLY 2–3 impact statements (no more than 3) in second person:
 At least one must name the money metric that should move (sales, repeat orders, cost per customer, margin) and how you will see it move within a timeframe; a number only as the TRUTH RULES allow.
