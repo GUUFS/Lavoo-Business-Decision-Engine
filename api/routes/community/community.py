@@ -5737,10 +5737,13 @@ def _compute_user_active_streak(db: Session, user: User) -> int:
         DiscussionPollVote,
         BusinessAnalysis,
     ):
-        rows = db.query(model.created_at).filter(
-            model.user_id == user.id,
-            model.created_at >= cutoff_dt,
-        ).all()
+        try:
+            rows = db.query(model.created_at).filter(
+                model.user_id == user.id,
+                model.created_at >= cutoff_dt,
+            ).all()
+        except Exception:
+            rows = []
         for (ts,) in rows:
             if isinstance(ts, datetime):
                 dt_utc = ts.astimezone(timezone.utc) if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
@@ -6255,36 +6258,99 @@ def get_user_profile(
         CommunityDiscussion.user_id == user_id
     ).scalar() or 0
 
-    # Import badge computer
-    from api.routes.user.stats import _compute_badges
+    # Import badge & metric computers
+    from api.routes.user.stats import (
+        _compute_badges,
+        _resolve_level,
+        compute_user_execution_score,
+        compute_user_mission_pulse,
+    )
+    from api.routes.user.profile import resolve_user_plan_tier
+
+    user_chops = user.total_chops or 0
+    level_info = _resolve_level(user_chops)
+    public_exec_score = compute_user_execution_score(db, user_id)
+    public_pulse = compute_user_mission_pulse(db, user_id, include_private_details=False)
+    public_plan_tier = resolve_user_plan_tier(db, user)
     badges = _compute_badges(
         analyses_count=0,
         streak=user.login_streak or 0,
-        missions_done=0,
-        chops=user.total_chops or 0,
+        missions_done=public_pulse["completed_steps_total"],
+        chops=user_chops,
         build_room_contributions=build_room_contributions,
         chops_gifted=chops_gifted_sum,
-        signal_contributions=0
+        signal_contributions=0,
+        execution_score=public_exec_score,
     )
 
     # Pinned posts
     pinned_posts = []
     pinned_ids = getattr(user, 'pinned_profile_post_ids', None) or []
     if pinned_ids:
-        discussions = db.query(CommunityDiscussion).filter(
+        pin_query = db.query(CommunityDiscussion).filter(
             CommunityDiscussion.id.in_(pinned_ids),
             CommunityDiscussion.user_id == user_id
-        ).all()
-        for d in discussions:
+        )
+        pin_query = _apply_discussion_visibility_filter(pin_query, current_user)
+        for d in pin_query.all():
             pinned_posts.append({
                 "id": d.id,
                 "title": d.title,
                 "content": d.content[:140] if d.content else "",
+                "post_type": getattr(d, "post_type", None) or "discussion",
                 "channel": d.channel.name if d.channel else "general",
                 "like_count": d.like_count or 0,
                 "reply_count": d.reply_count or 0,
                 "created_at": d.created_at.isoformat() if d.created_at else None
             })
+
+    # Public Build Room posts & replies for public profile (never exposes private missions)
+    recent_posts = []
+    lately_events = []
+    recent_post_query = _apply_discussion_visibility_filter(
+        db.query(CommunityDiscussion).filter(CommunityDiscussion.user_id == user_id),
+        current_user,
+    )
+    for d in recent_post_query.order_by(CommunityDiscussion.created_at.desc()).limit(6).all():
+        item = {
+            "id": d.id,
+            "title": d.title,
+            "content": d.content[:160] if d.content else "",
+            "post_type": getattr(d, "post_type", None) or "discussion",
+            "channel": d.channel.name if d.channel else "general",
+            "like_count": d.like_count or 0,
+            "reply_count": d.reply_count or 0,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+        }
+        recent_posts.append(item)
+        lately_events.append({
+            "kind": "Reflection" if item["post_type"] == "reflection" else "Post",
+            "title": d.title or "",
+            "target_id": d.id,
+            "created_at": item["created_at"],
+            "dt": _coerce_utc_datetime(d.created_at),
+        })
+
+    recent_replies_q = (
+        db.query(DiscussionReply, CommunityDiscussion)
+        .join(CommunityDiscussion, DiscussionReply.discussion_id == CommunityDiscussion.id)
+        .filter(DiscussionReply.user_id == user_id)
+    )
+    recent_replies_q = _apply_discussion_visibility_filter(recent_replies_q, current_user)
+    for rep, disc in recent_replies_q.order_by(DiscussionReply.created_at.desc()).limit(6).all():
+        lately_events.append({
+            "kind": "Reply",
+            "title": disc.title or "",
+            "target_id": disc.id,
+            "created_at": rep.created_at.isoformat() if rep.created_at else None,
+            "dt": _coerce_utc_datetime(rep.created_at),
+        })
+
+    lately_events.sort(key=lambda x: x["dt"], reverse=True)
+    lately_public = [
+        {k: v for k, v in ev.items() if k != "dt"}
+        for ev in lately_events[:6]
+    ]
 
     # Enforce expertise 5-item limit without fabricating placeholder profile fields
     raw_expertise = getattr(user, "expertise", None) or []
@@ -6293,6 +6359,8 @@ def get_user_profile(
     open_to_clean = [str(x).strip() for x in raw_open_to if isinstance(x, str) and str(x).strip()] if isinstance(raw_open_to, list) else []
     raw_wins = getattr(user, "recent_wins", None) or []
     wins_clean = [str(x).strip() for x in raw_wins if isinstance(x, str) and str(x).strip()] if isinstance(raw_wins, list) else []
+
+    active_days_count = _compute_user_active_streak(db, user)
 
     return {"success": True, "data": {
         "id": user.id,
@@ -6305,8 +6373,13 @@ def get_user_profile(
         "venture_stage": getattr(user, "venture_stage", None) or "",
         "bio": getattr(user, "bio", None) or "",
         "avatar_url": getattr(user, "avatar_url", None),
-        "total_chops": user.total_chops or 0,
+        "total_chops": user_chops,
+        **level_info,
+        "plan_tier": public_plan_tier,
         "post_count": posts_count,
+        "reply_count": replies_count,
+        "pots_earned": pots_earned,
+        "active_days": active_days_count,
         "subscription_status": user.subscription_status or "Free",
         "role": getattr(user, "role", "normal_user") or "normal_user",
         "is_admin": bool(getattr(user, "is_admin", False)),
@@ -6315,11 +6388,13 @@ def get_user_profile(
         "metrics_hidden": hide_metrics,
         "metrics": {
             "is_hidden": hide_metrics,
-            "decision_score": 88 if not hide_metrics else None,
+            "decision_score": public_exec_score if not hide_metrics else None,
+            "execution_score": public_exec_score if not hide_metrics else None,
             "contribution_count": build_room_contributions if not hide_metrics else None,
-            "contribution_chops": user.total_chops or 0 if not hide_metrics else None,
-            "chops_earned": user.total_chops or 0 if not hide_metrics else None,
+            "contribution_chops": user_chops if not hide_metrics else None,
+            "chops_earned": user_chops if not hide_metrics else None,
             "day_streak": user.login_streak or 0 if not hide_metrics else None,
+            "missions_done": public_pulse["completed_steps_total"] if not hide_metrics else None,
             "pots_earned": pots_earned if not hide_metrics else None,
         },
         "badges": badges[:5],
@@ -6328,6 +6403,8 @@ def get_user_profile(
         "open_to": open_to_clean,
         "recent_wins": wins_clean,
         "pinned_posts": pinned_posts,
+        "recent_posts": recent_posts,
+        "lately_public": lately_public,
         "joined_at": user.created_at.isoformat() if getattr(user, "created_at", None) else None,
     }}
 

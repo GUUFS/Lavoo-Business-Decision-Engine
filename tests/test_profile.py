@@ -1,5 +1,7 @@
 """Tests for founder profile defaults, updates, clearing fields, and community profile view."""
 
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import os
 import sys
 from types import ModuleType
@@ -38,9 +40,11 @@ if "database.pg_connections" not in sys.modules and not os.getenv("TEST_DATABASE
 from api.routes.community import community as community_routes
 from api.routes.user import profile as profile_routes
 from database.pg_models import (
+    BusinessAnalysis,
     CommunityChannel,
     CommunityDiscussion,
     DiscussionLike,
+    DiscussionPollVote,
     DiscussionReply,
     Subscriptions,
     User,
@@ -56,10 +60,12 @@ def _make_memory_db():
     for table in (
         User.__table__,
         Subscriptions.__table__,
+        BusinessAnalysis.__table__,
         CommunityChannel.__table__,
         CommunityDiscussion.__table__,
         DiscussionReply.__table__,
         DiscussionLike.__table__,
+        DiscussionPollVote.__table__,
     ):
         table.create(bind=engine, checkfirst=True)
     return sessionmaker(autocommit=False, autoflush=False, bind=engine)()
@@ -181,5 +187,83 @@ def test_update_profile_persists_changes_allows_clearing_and_validates_username(
                 db=db,
             )
         assert exc_info.value.status_code == 400
+    finally:
+        db.close()
+
+
+def test_profile_includes_mission_pulse_billing_and_public_scores():
+    db = _make_memory_db()
+    try:
+        alice = _create_user(db, "alice-pulse@example.com", "Alice Pulse", username="alicepulse")
+        alice.total_chops = 250
+        alice.stripe_payment_method_id = "pm_test_123"
+        alice.card_brand = "visa"
+        alice.card_last4 = "4242"
+        alice.card_exp_month = 12
+        alice.card_exp_year = 2028
+        now_utc = datetime.now(timezone.utc)
+        sub = Subscriptions(
+            user_id=alice.id,
+            subscription_plan="monthly",
+            plan_tier="pro",
+            transaction_id="tx_pulse_test_1",
+            tx_ref="ref_pulse_test_1",
+            amount=Decimal("20.00"),
+            currency="USD",
+            status="completed",
+            subscription_status="active",
+            payment_provider="stripe",
+            start_date=now_utc - timedelta(days=1),
+            end_date=now_utc + timedelta(days=29),
+        )
+        db.add(sub)
+        db.commit()
+
+        roadmap = [
+            {"phase": 1, "title": "Stage 1", "tasks": [f"Mission task {i}" for i in range(1, 8)]}
+        ]
+        analysis = BusinessAnalysis(
+            user_id=alice.id,
+            business_goal="Grow B2B referrals",
+            confidence_score=80,
+            execution_roadmap=roadmap,
+            action_plans=[{"title": "Clarify offer"}],
+            user_progress={
+                "completed_actions": [f"1_action_1", f"1_action_2"],
+                "completion_dates": {},
+            },
+        )
+        db.add(analysis)
+        db.commit()
+        db.refresh(analysis)
+        # Re-key completed_actions using the persisted analysis.id
+        analysis.user_progress = {
+            "completed_actions": [f"{analysis.id}_action_1", f"{analysis.id}_action_2"],
+            "completion_dates": {},
+        }
+        db.commit()
+
+        own = profile_routes.get_profile(current_user=alice, db=db)
+        assert own["mission_pulse"]["total"] == 7
+        assert own["mission_pulse"]["done_count"] == 2
+        assert own["mission_pulse"]["done_days"] == [0, 1]
+        assert own["mission_pulse"]["next_day"] == 2
+        assert own["has_saved_card"] is True
+        assert own["card_last4"] == "4242"
+        assert own["plan_tier"] in ("pro", "premium")
+
+        removed = profile_routes.remove_avatar(current_user=alice, db=db)
+        assert removed["avatar_url"] is None
+
+        public_resp = _run_coro_sync(
+            community_routes.get_user_profile(
+                user_identifier="alicepulse",
+                current_user=None,
+                db=db,
+            )
+        )["data"]
+        assert public_resp["metrics"]["decision_score"] == own["execution_score"]
+        assert public_resp["metrics"]["missions_done"] == 2
+        assert public_resp["recent_posts"] == []
     finally:
         db.close()
