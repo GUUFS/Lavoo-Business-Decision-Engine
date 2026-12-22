@@ -76,3 +76,95 @@ def test_the_slug_lookup_is_light_and_does_not_count_a_view(db):
     # The public post leaves out a picture stored inside the account.
     public = run_handler(get_signal(str(post.id), Response(), db, None))
     assert public["author"]["avatar_url"] is None
+
+
+def test_signal_v37_bookmark_reader_state_briefing_and_analytics(db):
+    from api.routes.signals.signals import (
+        create_signal,
+        get_signal_briefing,
+        get_signal_analytics,
+        subscribe_signal_briefing,
+        toggle_bookmark,
+        update_reader_state,
+    )
+    from database.pg_models import BusinessAnalysis, SignalCreate, SignalReaderStateUpdate, SignalSubscribeRequest
+
+    author = User(
+        name="Mod", email="mod@signal.test", password="x", confirm_password="x",
+        role="moderator", is_admin=True,
+    )
+    reader = User(
+        name="Founder", email="founder@signal.test", password="x", confirm_password="x",
+        role="normal_user",
+    )
+    db.add_all([author, reader])
+    db.flush()
+
+    created = run_handler(create_signal(
+        SignalCreate(
+            title="Stop discounting when cash feels tight",
+            content="Body paragraph about pricing power and margins across small businesses.",
+            excerpt="A clear decision rule on discounting vs packaging.",
+            category="The Diagnosis",
+            tags=["pricing", "cash"],
+            editorial_meta={
+                "decision": "Raise price on top tier before cutting cost.",
+                "points": ["Check margin per unit.", "Audit repeat buyer rate."],
+                "move": "Review top 5 SKUs margin today.",
+                "problem_tag": "Pricing",
+            },
+            status="published",
+            is_featured=True,
+            is_pinned=True,
+        ),
+        author,
+        db,
+    ))
+    assert created["editorial_meta"]["decision"] == "Raise price on top tier before cutting cost."
+
+    bm1 = run_handler(toggle_bookmark(created["id"], reader, db))
+    assert bm1["bookmarked"] is True
+
+    state1 = run_handler(update_reader_state(
+        SignalReaderStateUpdate(
+            signal_id=created["id"],
+            progress=92,
+            completed=True,
+            checkin_date="2026-12-22",
+            move_action={
+                "action": "add",
+                "signal_id": created["id"],
+                "title": created["title"],
+                "slug": created["slug"],
+                "text": "Review top 5 SKUs margin today.",
+            },
+        ),
+        reader,
+        db,
+    ))
+    assert created["id"] in state1["completed_ids"]
+    assert state1["progress_map"][str(created["id"])] == 92
+    assert len(state1["moves"]) == 1
+
+    db.add(BusinessAnalysis(
+        user_id=reader.id,
+        business_goal="Fix cashflow and pricing",
+        primary_bottleneck={"title": "Pricing leakage", "description": "Discounting reduces cash margin"},
+        strategic_priority="Protect pricing power",
+        status="completed",
+    ))
+    db.flush()
+
+    sub = run_handler(subscribe_signal_briefing(SignalSubscribeRequest(email="founder@signal.test"), db, reader))
+    assert sub["subscribed"] is True
+
+    briefing = run_handler(get_signal_briefing(Response(), db, reader))
+    assert briefing["weekly_signal"]["id"] == created["id"]
+    assert briefing["for_you"]["constraint"] == "Pricing leakage"
+    assert created["id"] in briefing["reader"]["bookmarked_ids"]
+    assert briefing["reader"]["weekly_subscribed"] is True
+
+    analytics = run_handler(get_signal_analytics(Response(), author, db))
+    assert analytics["summary"]["published_count"] >= 1
+    assert analytics["summary"]["total_bookmarks"] >= 1
+    assert analytics["summary"]["subscribers_count"] >= 1
