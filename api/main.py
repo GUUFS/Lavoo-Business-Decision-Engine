@@ -1778,6 +1778,58 @@ def run_heavy_schema_migrations():
     finally:
         db.close()
 
+    # --- Signal v37 Reader State, Bookmarks, Newsletter & Editorial Meta ---
+    _signal_ddl = [
+        "ALTER TABLE signals ADD COLUMN IF NOT EXISTS editorial_meta JSON;",
+        """
+        CREATE TABLE IF NOT EXISTS signal_bookmarks (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            signal_id INTEGER NOT NULL REFERENCES signals(id) ON DELETE CASCADE,
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, signal_id)
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_signal_bookmarks_user_signal ON signal_bookmarks(user_id, signal_id);",
+        """
+        CREATE TABLE IF NOT EXISTS signal_reader_states (
+            id SERIAL PRIMARY KEY,
+            user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+            progress_map JSON,
+            completed_ids JSON,
+            moves JSON,
+            daily_checkins JSON,
+            weekly_subscribed BOOLEAN DEFAULT FALSE,
+            updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS signal_newsletter_subscribers (
+            id SERIAL PRIMARY KEY,
+            email VARCHAR(255) NOT NULL UNIQUE,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            source VARCHAR(60) DEFAULT 'signal_weekly',
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+        """,
+    ]
+    db = SessionLocal()
+    try:
+        for stmt in _signal_ddl:
+            try:
+                with db.begin_nested():
+                    db.execute(text(stmt))
+            except Exception as stmt_err:
+                logger.warning(f"Signal DDL step warning: {stmt_err}")
+        db.commit()
+        logger.info("✓ Signal tables & columns verified")
+    except Exception as e:
+        logger.warning(f"Signal schema migration warning: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
     # --- Marketplace tables ---
     db = SessionLocal()
     try:

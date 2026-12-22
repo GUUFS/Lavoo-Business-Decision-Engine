@@ -2785,6 +2785,8 @@ class Signal(Base):
     # Taxonomy
     category = Column(String(100), nullable=True, index=True)
     tags = Column(JSON, nullable=True)  # e.g. ["AI", "automation", "growth"]
+    # Structured v37 editorial metadata: decision, key_line, points (list), move, checkup_prompt, problem_tag
+    editorial_meta = Column(JSON, nullable=True)
 
     # Publishing lifecycle
     # Valid values: "draft" | "published" | "archived"
@@ -2808,6 +2810,7 @@ class Signal(Base):
     author = relationship("User", foreign_keys=[author_id], backref="signals")
     likes = relationship("SignalLike", back_populates="signal", cascade="all, delete-orphan")
     comments = relationship("SignalComment", back_populates="signal", cascade="all, delete-orphan")
+    bookmarks = relationship("SignalBookmark", back_populates="signal", cascade="all, delete-orphan")
 
     __table_args__ = (
         # Covers the most common list query: published posts ordered by date
@@ -2905,6 +2908,51 @@ class SignalComment(Base):
     )
 
 
+class SignalBookmark(Base):
+    """Stores a reader's saved/bookmarked Signal posts."""
+    __tablename__ = "signal_bookmarks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    signal_id = Column(Integer, ForeignKey("signals.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    user = relationship("User")
+    signal = relationship("Signal", back_populates="bookmarks")
+
+    __table_args__ = (
+        Index("idx_signal_bookmarks_user_signal", "user_id", "signal_id", unique=True),
+    )
+
+
+class SignalReaderState(Base):
+    """Persists a reader's Signal progress, 24h moves, weekly checkin dots, and newsletter preference."""
+    __tablename__ = "signal_reader_states"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False, index=True)
+    progress_map = Column(JSON, nullable=True, default=dict)       # {signal_id_str: 0..100}
+    completed_ids = Column(JSON, nullable=True, default=list)      # [signal_id, ...]
+    moves = Column(JSON, nullable=True, default=list)              # [{signal_id, title, slug, text, done, saved_at}]
+    daily_checkins = Column(JSON, nullable=True, default=list)     # ["YYYY-MM-DD", ...]
+    weekly_subscribed = Column(Boolean, default=False, server_default="false")
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    user = relationship("User")
+
+
+class SignalNewsletterSubscriber(Base):
+    """Monday weekly Signal briefing subscribers (guests or signed-in accounts)."""
+    __tablename__ = "signal_newsletter_subscribers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    source = Column(String(60), default="signal_weekly")
+    is_active = Column(Boolean, default=True, server_default="true")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 # ─── Signal Pydantic Models ──────────────────────────────────────────────────
 
 class SignalCreate(BaseModel):
@@ -2917,6 +2965,7 @@ class SignalCreate(BaseModel):
     cover_image_data: Optional[str] = None
     category: Optional[str] = None
     tags: Optional[List[str]] = None
+    editorial_meta: Optional[dict] = None
     status: Optional[str] = "draft"  # "draft" | "published"
     is_featured: Optional[bool] = False
     is_pinned: Optional[bool] = False
@@ -2932,9 +2981,26 @@ class SignalUpdate(BaseModel):
     cover_image_data: Optional[str] = None
     category: Optional[str] = None
     tags: Optional[List[str]] = None
+    editorial_meta: Optional[dict] = None
     status: Optional[str] = None
     is_featured: Optional[bool] = None
     is_pinned: Optional[bool] = None
+
+
+class SignalReaderStateUpdate(BaseModel):
+    """Partial update to an authenticated reader's Signal state."""
+    signal_id: Optional[int] = None
+    progress: Optional[int] = None
+    completed: Optional[bool] = None
+    move_action: Optional[dict] = None   # {action: "add"|"toggle"|"remove", signal_id?, title?, slug?, text?}
+    checkin_date: Optional[str] = None  # YYYY-MM-DD
+    weekly_subscribed: Optional[bool] = None
+
+
+class SignalSubscribeRequest(BaseModel):
+    """Subscribe an email address to The Signal Monday briefing."""
+    email: Optional[str] = None
+    source: Optional[str] = "signal_weekly"
 
 
 class SignalAuthorResponse(BaseModel):
@@ -2959,6 +3025,7 @@ class SignalResponse(BaseModel):
     cover_image_data: Optional[str] = None
     category: Optional[str]
     tags: Optional[List[str]]
+    editorial_meta: Optional[dict] = None
     status: str
     read_time: Optional[str]
     is_featured: bool
@@ -2971,6 +3038,7 @@ class SignalResponse(BaseModel):
     updated_at: Optional[datetime]
     author: SignalAuthorResponse
     has_liked: bool = False  # Resolved per-request against the auth user
+    has_bookmarked: bool = False
 
     class Config:
         from_attributes = True

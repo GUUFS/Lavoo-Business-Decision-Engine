@@ -18,7 +18,7 @@ import os
 import re
 import unicodedata
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -32,10 +32,16 @@ from database.pg_models import (
     Signal,
     SignalLike,
     SignalComment,
+    SignalBookmark,
+    SignalReaderState,
+    SignalNewsletterSubscriber,
+    BusinessAnalysis,
     SignalCreate,
     SignalUpdate,
     SignalCommentCreate,
     SignalCommentUpdate,
+    SignalReaderStateUpdate,
+    SignalSubscribeRequest,
     UserRole,
 )
 from api.routes.dependencies import get_current_user, get_current_user_optional
@@ -274,22 +280,105 @@ def _cover_link(signal: Signal) -> Optional[str]:
     return f"{PUBLIC_API_URL}/api/signals/{signal.id}/cover?v={version}"
 
 
-def _format_signal(signal: Signal, current_user_id: int = None, db: Session = None, public: bool = False) -> dict:
+def _get_or_create_reader_state(db: Session, user_id: int) -> SignalReaderState:
+    """Fetch or create a reader's Signal progress/moves row."""
+    state = db.query(SignalReaderState).filter(SignalReaderState.user_id == user_id).first()
+    if not state:
+        state = SignalReaderState(
+            user_id=user_id,
+            progress_map={},
+            completed_ids=[],
+            moves=[],
+            daily_checkins=[],
+            weekly_subscribed=False,
+        )
+        db.add(state)
+        db.commit()
+        db.refresh(state)
+    return state
+
+
+def _format_reader_state(state: Optional[SignalReaderState], bookmarked_ids: list[int]) -> dict:
+    """Serialise reader state for /briefing and /reader/state."""
+    return {
+        "bookmarked_ids": list(bookmarked_ids),
+        "progress_map": dict(state.progress_map or {}) if state else {},
+        "completed_ids": list(state.completed_ids or []) if state else [],
+        "moves": list(state.moves or []) if state else [],
+        "daily_checkins": list(state.daily_checkins or []) if state else [],
+        "weekly_subscribed": bool(state.weekly_subscribed) if state else False,
+    }
+
+
+def _match_signals_to_analysis(signals_list: list[Signal], analysis: BusinessAnalysis, limit: int = 3) -> tuple[str, list[Signal]]:
+    """Rank published Signal posts by relevance to a founder's latest check-up bottleneck."""
+    pb = analysis.primary_bottleneck if isinstance(analysis.primary_bottleneck, dict) else {}
+    constraint_title = str(pb.get("title") or "").strip()
+    constraint_desc = str(pb.get("description") or "").strip()
+    priority = str(analysis.strategic_priority or "").strip()
+    goal = str(analysis.business_goal or "").strip()
+    headline = constraint_title or priority or goal or "Your latest check-up"
+
+    raw_text = f"{constraint_title} {constraint_desc} {priority} {goal}".lower()
+    stop = {"with", "that", "this", "from", "your", "have", "they", "what", "when", "into", "more", "than", "about"}
+    tokens = {w for w in re.findall(r"[a-z]{4,}", raw_text) if w not in stop}
+
+    def score_signal(sig: Signal) -> tuple[int, float]:
+        meta = sig.editorial_meta if isinstance(sig.editorial_meta, dict) else {}
+        haystack = " ".join([
+            sig.title or "",
+            sig.excerpt or "",
+            sig.category or "",
+            " ".join(sig.tags or []),
+            str(meta.get("problem_tag") or ""),
+            str(meta.get("decision") or ""),
+        ]).lower()
+        hits = sum(2 if tok in (sig.title or "").lower() else 1 for tok in tokens if tok in haystack)
+        if sig.category and "diagnosis" in sig.category.lower():
+            hits += 1
+        ts = sig.published_at.timestamp() if sig.published_at else 0.0
+        return (hits, ts)
+
+    ranked = sorted(signals_list, key=score_signal, reverse=True)
+    return headline, ranked[:limit]
+
+
+def _format_signal(
+    signal: Signal,
+    current_user_id: int = None,
+    db: Session = None,
+    public: bool = False,
+    liked_ids: Optional[set[int]] = None,
+    bookmarked_ids: Optional[set[int]] = None,
+) -> dict:
     """
     Serialise a Signal ORM object to the standard API response shape.
-    Resolves has_liked when a current_user_id is supplied.
+    Resolves has_liked and has_bookmarked when a current_user_id is supplied.
 
     public=True (the public list and post): an uploaded cover picture is
     sent as a link (cover_image_url), not as the picture itself. Sending the
     pictures made The Signal's page about 5 MB, very slow on mobile data.
     The editor screens keep public=False and get the picture data.
     """
-    has_liked = False
-    if current_user_id and db:
+    if liked_ids is not None:
+        has_liked = signal.id in liked_ids
+    elif current_user_id and db:
         has_liked = db.query(SignalLike).filter(
             SignalLike.signal_id == signal.id,
             SignalLike.user_id   == current_user_id,
         ).first() is not None
+    else:
+        has_liked = False
+
+    if bookmarked_ids is not None:
+        has_bookmarked = signal.id in bookmarked_ids
+    elif current_user_id and db:
+        has_bookmarked = db.query(SignalBookmark).filter(
+            SignalBookmark.signal_id == signal.id,
+            SignalBookmark.user_id   == current_user_id,
+        ).first() is not None
+    else:
+        has_bookmarked = False
 
     canonical_url = f"https://lavoo.io/l/thesignal/{signal.id}/{signal.slug}"
 
@@ -304,6 +393,7 @@ def _format_signal(signal: Signal, current_user_id: int = None, db: Session = No
         "cover_image_data": None if public else signal.cover_image_data,
         "category":        signal.category,
         "tags":            signal.tags,
+        "editorial_meta":  signal.editorial_meta,
         "status":          signal.status,
         "read_time":       signal.read_time,
         "is_featured":     signal.is_featured,
@@ -315,6 +405,7 @@ def _format_signal(signal: Signal, current_user_id: int = None, db: Session = No
         "created_at":      signal.created_at.isoformat() if signal.created_at else None,
         "updated_at":      signal.updated_at.isoformat() if signal.updated_at else None,
         "has_liked":       has_liked,
+        "has_bookmarked":  has_bookmarked,
         "author": {
             "id":         signal.author.id,
             "name":       signal.author.name,
@@ -384,6 +475,7 @@ def list_signals(
     pinned:   Optional[bool]= Query(default=None),
     search:   Optional[str] = Query(default=None),
     db:       Session       = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     """
     Return a paginated list of published Signal posts.
@@ -399,6 +491,7 @@ def list_signals(
     # which only a hard refresh (bypassing HTTP cache) would reveal.
     response.headers["Cache-Control"] = "no-store"
 
+    uid = current_user.id if isinstance(current_user, User) else None
     query = db.query(Signal).options(joinedload(Signal.author)).filter(Signal.status == "published")
 
     if category:
@@ -423,6 +516,7 @@ def list_signals(
             or_(
                 Signal.title.ilike(term),
                 Signal.excerpt.ilike(term),
+                Signal.category.ilike(term),
             )
         )
 
@@ -436,12 +530,375 @@ def list_signals(
         .all()
     )
 
+    liked_ids: Optional[set[int]] = None
+    bookmarked_ids: Optional[set[int]] = None
+    if uid and signals:
+        sig_ids = [s.id for s in signals]
+        liked_ids = {
+            r[0] for r in db.query(SignalLike.signal_id).filter(
+                SignalLike.user_id == uid, SignalLike.signal_id.in_(sig_ids)
+            ).all()
+        }
+        bookmarked_ids = {
+            r[0] for r in db.query(SignalBookmark.signal_id).filter(
+                SignalBookmark.user_id == uid, SignalBookmark.signal_id.in_(sig_ids)
+            ).all()
+        }
+
     return {
-        "signals":     [_format_signal(s, public=True) for s in signals],
+        "signals":     [_format_signal(s, current_user_id=uid, public=True, liked_ids=liked_ids, bookmarked_ids=bookmarked_ids) for s in signals],
         "total":       total,
         "page":        page,
         "limit":       limit,
         "total_pages": (total + limit - 1) // limit,
+    }
+
+
+@router.get("/briefing")
+def get_signal_briefing(
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """
+    Return The Signal front-page briefing bundle:
+    - daily_signal & weekly_signal (derived from live published pinned/featured posts)
+    - top_read (most-viewed published posts)
+    - for_you (matched to signed-in user's latest completed Decision Engine check-up)
+    - reader (user's bookmarks, reading progress, 24h moves, weekly subscription state)
+    """
+    response.headers["Cache-Control"] = "no-store"
+    uid = current_user.id if isinstance(current_user, User) else None
+
+    published = (
+        db.query(Signal)
+        .options(joinedload(Signal.author))
+        .filter(Signal.status == "published")
+        .order_by(desc(Signal.is_pinned), desc(Signal.published_at))
+        .all()
+    )
+
+    liked_ids: Optional[set[int]] = None
+    bookmarked_list: list[int] = []
+    bookmarked_set: Optional[set[int]] = None
+    reader_payload = _format_reader_state(None, [])
+
+    if uid:
+        sig_ids = [s.id for s in published]
+        liked_ids = {
+            r[0] for r in db.query(SignalLike.signal_id).filter(
+                SignalLike.user_id == uid, SignalLike.signal_id.in_(sig_ids)
+            ).all()
+        } if sig_ids else set()
+        bookmarked_list = [
+            r[0] for r in db.query(SignalBookmark.signal_id).filter(
+                SignalBookmark.user_id == uid
+            ).all()
+        ]
+        bookmarked_set = set(bookmarked_list)
+        state = db.query(SignalReaderState).filter(SignalReaderState.user_id == uid).first()
+        reader_payload = _format_reader_state(state, bookmarked_list)
+
+    def fmt(s: Optional[Signal]):
+        if not s:
+            return None
+        return _format_signal(s, current_user_id=uid, public=True, liked_ids=liked_ids, bookmarked_ids=bookmarked_set)
+
+    pinned_or_featured = next((s for s in published if s.is_pinned), None) or next((s for s in published if s.is_featured), None) or (published[0] if published else None)
+    daily_signal = fmt(published[0] if published else None)
+    weekly_signal = fmt(pinned_or_featured)
+
+    top_read = [
+        fmt(s)
+        for s in sorted(
+            published,
+            key=lambda x: ((x.view_count or 0), (x.like_count or 0), (x.published_at.timestamp() if x.published_at else 0.0)),
+            reverse=True,
+        )[:4]
+    ]
+
+    for_you = None
+    if uid and published:
+        latest_analysis = (
+            db.query(BusinessAnalysis)
+            .filter(BusinessAnalysis.user_id == uid, BusinessAnalysis.status == "completed")
+            .order_by(desc(BusinessAnalysis.created_at))
+            .first()
+        )
+        if latest_analysis:
+            constraint_headline, matched = _match_signals_to_analysis(published, latest_analysis, limit=3)
+            for_you = {
+                "analysis_id": latest_analysis.id,
+                "constraint": constraint_headline,
+                "signals": [fmt(s) for s in matched],
+            }
+
+    return {
+        "daily_signal": daily_signal,
+        "weekly_signal": weekly_signal,
+        "top_read": top_read,
+        "for_you": for_you,
+        "reader": reader_payload,
+        "published_count": len(published),
+    }
+
+
+@router.get("/reader/state")
+def get_reader_state(
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return the authenticated reader's bookmarks, progress map, 24h moves, and daily check-ins."""
+    response.headers["Cache-Control"] = "no-store"
+    state = _get_or_create_reader_state(db, current_user.id)
+    bookmarked_ids = [
+        r[0] for r in db.query(SignalBookmark.signal_id).filter(
+            SignalBookmark.user_id == current_user.id
+        ).all()
+    ]
+    return _format_reader_state(state, bookmarked_ids)
+
+
+@router.put("/reader/state")
+def update_reader_state(
+    payload: SignalReaderStateUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Persist scroll depth, finished state, 24h action move, daily dot check-in, or weekly subscription."""
+    state = _get_or_create_reader_state(db, current_user.id)
+
+    if payload.signal_id is not None and payload.progress is not None:
+        pmap = dict(state.progress_map or {})
+        clamped = max(0, min(100, int(payload.progress)))
+        prev = int(pmap.get(str(payload.signal_id), 0) or 0)
+        pmap[str(payload.signal_id)] = max(prev, clamped) if clamped < 100 else 100
+        state.progress_map = pmap
+        flag_modified(state, "progress_map")
+
+        if payload.completed or clamped >= 88:
+            comp = list(state.completed_ids or [])
+            if payload.signal_id not in comp:
+                comp.append(payload.signal_id)
+                state.completed_ids = comp
+                flag_modified(state, "completed_ids")
+
+    if payload.move_action and isinstance(payload.move_action, dict):
+        act = payload.move_action.get("action")
+        moves = [dict(m) for m in (state.moves or []) if isinstance(m, dict)]
+        sid = payload.move_action.get("signal_id")
+        if act == "add" and sid is not None:
+            text_val = str(payload.move_action.get("text") or "").strip()[:300]
+            if text_val and not any(m.get("signal_id") == sid for m in moves):
+                moves.insert(0, {
+                    "signal_id": sid,
+                    "title": str(payload.move_action.get("title") or "")[:160],
+                    "slug": str(payload.move_action.get("slug") or "")[:160],
+                    "text": text_val,
+                    "done": False,
+                    "saved_at": datetime.now(timezone.utc).isoformat(),
+                })
+        elif act == "toggle" and sid is not None:
+            for m in moves:
+                if m.get("signal_id") == sid:
+                    m["done"] = not bool(m.get("done"))
+        elif act == "remove" and sid is not None:
+            moves = [m for m in moves if m.get("signal_id") != sid]
+        state.moves = moves[:25]
+        flag_modified(state, "moves")
+
+    if payload.checkin_date:
+        day_str = str(payload.checkin_date).strip()[:10]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day_str):
+            days = list(state.daily_checkins or [])
+            if day_str not in days:
+                days.append(day_str)
+                state.daily_checkins = days[-60:]
+                flag_modified(state, "daily_checkins")
+
+    if payload.weekly_subscribed is not None:
+        state.weekly_subscribed = bool(payload.weekly_subscribed)
+
+    db.commit()
+    db.refresh(state)
+    bookmarked_ids = [
+        r[0] for r in db.query(SignalBookmark.signal_id).filter(
+            SignalBookmark.user_id == current_user.id
+        ).all()
+    ]
+    return _format_reader_state(state, bookmarked_ids)
+
+
+@router.post("/subscribe")
+def subscribe_signal_briefing(
+    payload: SignalSubscribeRequest,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Subscribe an email (or the logged-in user) to the Monday weekly Signal briefing."""
+    uid = current_user.id if isinstance(current_user, User) else None
+    raw_email = (payload.email or (current_user.email if isinstance(current_user, User) else "") or "").strip().lower()
+    if not raw_email or "@" not in raw_email or "." not in raw_email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please provide a valid email address.")
+
+    existing = db.query(SignalNewsletterSubscriber).filter(
+        func.lower(SignalNewsletterSubscriber.email) == raw_email
+    ).first()
+    if existing:
+        existing.is_active = True
+        if uid and not existing.user_id:
+            existing.user_id = uid
+    else:
+        db.add(SignalNewsletterSubscriber(
+            email=raw_email,
+            user_id=uid,
+            source=payload.source or "signal_weekly",
+            is_active=True,
+        ))
+
+    if uid:
+        state = _get_or_create_reader_state(db, uid)
+        state.weekly_subscribed = True
+
+    db.commit()
+    return {"status": "success", "email": raw_email, "subscribed": True, "message": "Subscribed to the Monday briefing."}
+
+
+@router.get("/manage/analytics")
+def get_signal_analytics(
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Real PostgreSQL engagement analytics across Signals for moderators and admins."""
+    response.headers["Cache-Control"] = "no-store"
+    _require_moderator(current_user)
+
+    query = db.query(Signal).options(joinedload(Signal.author))
+    if not getattr(current_user, "is_admin", False):
+        query = query.filter(Signal.author_id == current_user.id)
+
+    all_posts = query.order_by(desc(Signal.published_at), desc(Signal.created_at)).all()
+    post_ids = [s.id for s in all_posts]
+
+    bookmark_counts: dict[int, int] = {}
+    if post_ids:
+        for sid, cnt in (
+            db.query(SignalBookmark.signal_id, func.count(SignalBookmark.id))
+            .filter(SignalBookmark.signal_id.in_(post_ids))
+            .group_by(SignalBookmark.signal_id)
+            .all()
+        ):
+            bookmark_counts[sid] = int(cnt)
+
+    # Completion counts stored inside signal_reader_states.completed_ids
+    completion_counts: dict[int, int] = {}
+    total_completed_reads = 0
+    for (comp_list,) in db.query(SignalReaderState.completed_ids).all():
+        if isinstance(comp_list, list):
+            for sid in comp_list:
+                if sid in set(post_ids):
+                    completion_counts[sid] = completion_counts.get(sid, 0) + 1
+                    total_completed_reads += 1
+
+    subscribers_count = db.query(SignalNewsletterSubscriber).filter(
+        SignalNewsletterSubscriber.is_active == True  # noqa: E712
+    ).count()
+
+    total_views = sum(s.view_count or 0 for s in all_posts)
+    total_likes = sum(s.like_count or 0 for s in all_posts)
+    total_comments = sum(s.comment_count or 0 for s in all_posts)
+    total_bookmarks = sum(bookmark_counts.values())
+    published_posts = [s for s in all_posts if s.status == "published"]
+    draft_posts = [s for s in all_posts if s.status == "draft"]
+
+    # 30-day activity series from real likes & comments timestamps
+    now = datetime.now(timezone.utc)
+    day_keys = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(29, -1, -1)]
+    likes_by_day: dict[str, int] = {k: 0 for k in day_keys}
+    comments_by_day: dict[str, int] = {k: 0 for k in day_keys}
+    bookmarks_by_day: dict[str, int] = {k: 0 for k in day_keys}
+
+    if post_ids:
+        since = now - timedelta(days=30)
+        for (dt,) in db.query(SignalLike.created_at).filter(
+            SignalLike.signal_id.in_(post_ids), SignalLike.created_at >= since
+        ).all():
+            if dt:
+                k = dt.strftime("%Y-%m-%d")
+                if k in likes_by_day:
+                    likes_by_day[k] += 1
+        for (dt,) in db.query(SignalComment.created_at).filter(
+            SignalComment.signal_id.in_(post_ids),
+            SignalComment.is_deleted == False,  # noqa: E712
+            SignalComment.created_at >= since,
+        ).all():
+            if dt:
+                k = dt.strftime("%Y-%m-%d")
+                if k in comments_by_day:
+                    comments_by_day[k] += 1
+        for (dt,) in db.query(SignalBookmark.created_at).filter(
+            SignalBookmark.signal_id.in_(post_ids), SignalBookmark.created_at >= since
+        ).all():
+            if dt:
+                k = dt.strftime("%Y-%m-%d")
+                if k in bookmarks_by_day:
+                    bookmarks_by_day[k] += 1
+
+    timeseries = [
+        {
+            "date": k,
+            "likes": likes_by_day[k],
+            "comments": comments_by_day[k],
+            "bookmarks": bookmarks_by_day[k],
+            "interactions": likes_by_day[k] + comments_by_day[k] + bookmarks_by_day[k],
+        }
+        for k in day_keys
+    ]
+
+    desk_breakdown: dict[str, dict] = {}
+    for s in published_posts:
+        cat = s.category or "Uncategorized"
+        entry = desk_breakdown.setdefault(cat, {"category": cat, "count": 0, "views": 0, "likes": 0, "comments": 0})
+        entry["count"] += 1
+        entry["views"] += s.view_count or 0
+        entry["likes"] += s.like_count or 0
+        entry["comments"] += s.comment_count or 0
+
+    pieces = [
+        {
+            "id": s.id,
+            "title": s.title,
+            "slug": s.slug,
+            "category": s.category or "The Signal",
+            "status": s.status,
+            "published_at": s.published_at.isoformat() if s.published_at else None,
+            "read_time": s.read_time or "3 min read",
+            "view_count": s.view_count or 0,
+            "like_count": s.like_count or 0,
+            "comment_count": s.comment_count or 0,
+            "bookmark_count": bookmark_counts.get(s.id, 0),
+            "completion_count": completion_counts.get(s.id, 0),
+        }
+        for s in all_posts
+    ]
+
+    return {
+        "summary": {
+            "total_posts": len(all_posts),
+            "published_count": len(published_posts),
+            "draft_count": len(draft_posts),
+            "total_views": total_views,
+            "total_likes": total_likes,
+            "total_comments": total_comments,
+            "total_bookmarks": total_bookmarks,
+            "total_completions": total_completed_reads,
+            "subscribers_count": subscribers_count,
+        },
+        "desks": sorted(desk_breakdown.values(), key=lambda x: x["views"], reverse=True),
+        "timeseries_30d": timeseries,
+        "pieces": pieces,
     }
 
 
@@ -607,6 +1064,7 @@ def create_signal(
         cover_image_data = payload.cover_image_data,
         category        = payload.category,
         tags            = payload.tags,
+        editorial_meta  = payload.editorial_meta,
         status          = payload.status or "draft",
         published_at    = published_at,
         read_time       = _estimate_read_time(payload.content),
@@ -682,6 +1140,9 @@ def update_signal(
     if payload.cover_image_data is not None: signal.cover_image_data = payload.cover_image_data
     if payload.category        is not None: signal.category        = payload.category
     if payload.tags            is not None: signal.tags            = payload.tags
+    if payload.editorial_meta  is not None:
+        signal.editorial_meta = payload.editorial_meta
+        flag_modified(signal, "editorial_meta")
     if payload.is_featured is not None:
         # Enforced here too (not just the dedicated /feature endpoint) so
         # the MAX_FEATURED cap can't be bypassed via a direct edit-form
@@ -733,6 +1194,7 @@ def delete_signal(
         )
 
     if permanent:
+        db.query(SignalBookmark).filter(SignalBookmark.signal_id == signal_id).delete(synchronize_session=False)
         db.query(SignalLike).filter(SignalLike.signal_id == signal_id).delete(synchronize_session=False)
         db.query(SignalComment).filter(SignalComment.signal_id == signal_id).delete(synchronize_session=False)
         db.delete(signal)
@@ -830,6 +1292,34 @@ def toggle_like(
             "total_chops":  current_user.total_chops,
             "message":      f"Signal liked! +{LIKE_CHOPS} chops awarded.",
         }
+
+
+@router.post("/{signal_id}/bookmark")
+def toggle_bookmark(
+    signal_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Toggle saving/bookmarking a published Signal post for the authenticated reader."""
+    signal = db.query(Signal).filter(
+        Signal.id == signal_id,
+        Signal.status == "published",
+    ).first()
+    if not signal:
+        raise HTTPException(status_code=404, detail="Signal not found.")
+
+    existing = db.query(SignalBookmark).filter(
+        SignalBookmark.signal_id == signal_id,
+        SignalBookmark.user_id == current_user.id,
+    ).first()
+    if existing:
+        db.delete(existing)
+        db.commit()
+        return {"status": "success", "bookmarked": False, "message": "Removed from Saved."}
+
+    db.add(SignalBookmark(user_id=current_user.id, signal_id=signal_id))
+    db.commit()
+    return {"status": "success", "bookmarked": True, "message": "Saved to your library."}
 
 
 # ---------------------------------------------------------------------------
