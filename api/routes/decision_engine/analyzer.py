@@ -24,6 +24,7 @@ from api.routes.auth.login import get_current_user
 from api.routes.dependencies import admin_required, subscriber_or_ad_checkup_owner
 from api.cache import get_cached, set_cached, delete_cached
 from decision_engine.text_cleanup import strip_dashes_deep
+from decision_engine.checkup_errors import friendly_checkup_error
 from decision_engine.tool_discovery import discover_tools_for_analysis
 from decision_engine.checkup_limits import (
     checkup_allowance,
@@ -770,7 +771,8 @@ async def analyze_business_goal(
                 "message": "Our engine can't process this request as described. We're built to help with legitimate business challenges.",
             })
         logger.error(f"❌ Analysis failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
+        # Plain words for the person; the real cause is in the log above (checkup_errors.py).
+        raise HTTPException(status_code=500, detail=friendly_checkup_error(e))
 
 
 @router.get("/analyses")
@@ -1348,7 +1350,8 @@ async def analyze_business_goal_stream(
                     suggestions = []
                 await _finish({"type": "unsafe", "reason": parts[1] if len(parts) > 1 else "This query cannot be processed.", "suggestions": suggestions})
             else:
-                await _finish({"type": "error", "message": err_str})
+                # Plain words, never the AI provider's raw error (e.g. "Error code: 429").
+                await _finish({"type": "error", "message": friendly_checkup_error(exc)})
         finally:
             # Finished: a new request with the same text starts fresh (or gets the saved result).
             if _running_analyses.get(run_key) is run_entry:
