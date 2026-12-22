@@ -132,6 +132,10 @@ OWN_CHECKUP_ROUTES = {
     "/api/missions/{analysis_id}/steps/{step_number}/complete": {"POST"},   # tick a day off (+ reflection)
     "/api/missions/{analysis_id}/roadmap-comment": {"POST"},                # add a comment / reflection
     "/api/missions/{analysis_id}/roadmap-comment/{comment_id}": {"DELETE"},  # remove one
+    "/api/missions/{analysis_id}/archive": {"POST"},                        # archive / restore a plan
+    "/api/missions/{analysis_id}/focus": {"POST"},                          # put a plan in focus
+    "/api/missions/journal": {"GET"},                                       # Progress and reflections
+    "/api/missions/{analysis_id}/share-reflection/{day}": {"POST"},         # share a private reflection
 }
 
 

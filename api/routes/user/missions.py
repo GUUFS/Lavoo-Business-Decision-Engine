@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 from sqlalchemy.orm.attributes import flag_modified
 import json
 
@@ -93,7 +93,9 @@ def get_user_missions(
     """
     try:
         # Get all user's analyses
-        analyses = db.query(BusinessAnalysis).filter(
+        # (The v3.5 check-up column is deferred: load it in the same query,
+        # because each plan row shows its diagnosis and Mission names.)
+        analyses = db.query(BusinessAnalysis).options(undefer(BusinessAnalysis.checkup)).filter(
             BusinessAnalysis.user_id == current_user.id
         ).order_by(BusinessAnalysis.created_at.desc()).all()
 
@@ -177,11 +179,17 @@ def get_user_missions(
                 'created_at': analysis.created_at.isoformat() if analysis.created_at else None,
                 'steps': steps,
                 'mission_config': _ensure_dict(user_progress.get('mission_config'), "mission_config") or None,
+                # The Missions page (prototype v37): what the check-up found,
+                # when the plan last moved, archive and focus, and for a v3.5
+                # check-up its Mission names and three stages.
+                **_plan_summary(analysis, user_progress),
             })
 
+        # The plan in focus (the Missions page shows it on top).
         return {
             "success": True,
-            "data": missions
+            "data": missions,
+            "focus_id": _focus_plan_id(db, current_user),
         }
 
     except Exception as e:
@@ -191,6 +199,222 @@ def get_user_missions(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to fetch missions"
         )
+
+
+def _plan_summary(analysis, user_progress: dict) -> dict:
+    """The extra facts one plan row on the Missions page needs."""
+    # 1. What the check-up found: the v3.5 primary problem, else the older
+    #    primary bottleneck's title.
+    checkup = _ensure_dict(analysis.checkup, "checkup") if analysis.checkup else {}
+    primary = checkup.get('primary') if isinstance(checkup.get('primary'), dict) else {}
+    bottleneck = analysis.primary_bottleneck if isinstance(analysis.primary_bottleneck, dict) else {}
+    diagnosis = (primary.get('title') or bottleneck.get('title') or '').strip()
+    # 2. When it last moved: the newest step completion, reflection or answer.
+    return {
+        'diagnosis': diagnosis,
+        'checkup_title': (checkup.get('title') or '').strip() or None,
+        'last_moved_at': _last_moved_at(user_progress),
+        # 3. Archive and focus live in user_progress (no new columns needed).
+        'archived': bool(user_progress.get('archived')),
+        'focus_at': user_progress.get('focus_at'),
+        # 4. A v3.5 check-up's Mission names and stages (None for older ones).
+        'mission_names': [
+            {'short': (m.get('short') or '').strip(), 'title': (m.get('title') or '').strip()}
+            for m in (checkup.get('missions') or []) if isinstance(m, dict)
+        ] or None,
+        'stages': [
+            {'title': (p.get('title') or '').strip(), 'missions': [i for i in (p.get('missions') or []) if isinstance(i, int)]}
+            for p in (checkup.get('plans') or []) if isinstance(p, dict)
+        ] or None,
+    }
+
+
+def _last_moved_at(user_progress: dict) -> Optional[str]:
+    """The newest moment the owner moved this plan forward, as ISO text."""
+    times: List[str] = []
+    # 1. Step completions.
+    times += [t for t in _ensure_dict(user_progress.get('completion_dates', {}), "completion_dates").values() if isinstance(t, str)]
+    # 2. The quick answers ('at').
+    times += [a.get('at') for a in _ensure_dict(user_progress.get('answers', {}), "answers").values()
+              if isinstance(a, dict) and isinstance(a.get('at'), str)]
+    # 3. Reflections and comments under the steps.
+    for comments in _ensure_dict(user_progress.get('roadmap_comments', {}), "roadmap_comments").values():
+        for c in comments if isinstance(comments, list) else []:
+            if isinstance(c, dict) and isinstance(c.get('createdAt'), str):
+                times.append(c['createdAt'])
+    # 4. ISO text sorts in time order; the newest wins.
+    return max(times) if times else None
+
+
+def _own_analysis(db: Session, user: User, analysis_id: int) -> BusinessAnalysis:
+    """The owner's own analysis, or a 404."""
+    analysis = db.query(BusinessAnalysis).filter(
+        BusinessAnalysis.id == analysis_id, BusinessAnalysis.user_id == user.id
+    ).first()
+    if not analysis:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found")
+    return analysis
+
+
+def _save_progress(db: Session, analysis: BusinessAnalysis, user_progress: dict) -> None:
+    """Write user_progress back (JSON columns need flag_modified)."""
+    analysis.user_progress = user_progress
+    flag_modified(analysis, 'user_progress')
+    db.commit()
+
+
+class PlanArchiveRequest(BaseModel):
+    archived: bool = True
+
+
+@router.post("/{analysis_id}/archive")
+def archive_plan(
+    analysis_id: int,
+    body: PlanArchiveRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Archive a plan (hidden from In progress) or bring it back.
+    The plan in focus cannot be archived: the owner focuses another first."""
+    # 1. Their own plan.
+    analysis = _own_analysis(db, current_user, analysis_id)
+    user_progress = _ensure_dict(analysis.user_progress, "user_progress")
+    # 2. Archiving the plan in focus is refused (the prototype's rule).
+    if body.archived and analysis_id == _focus_plan_id(db, current_user):
+        raise HTTPException(status_code=400, detail="This plan is in focus. Focus on another plan before you archive it.")
+    # 3. Save the flag.
+    user_progress['archived'] = body.archived
+    _save_progress(db, analysis, user_progress)
+    return {"success": True, "data": {"analysis_id": analysis_id, "archived": body.archived}}
+
+
+@router.post("/{analysis_id}/focus")
+def focus_plan(
+    analysis_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Put this plan in focus: the newest focus_at wins. Focusing an
+    archived plan brings it back."""
+    # 1. Their own plan.
+    analysis = _own_analysis(db, current_user, analysis_id)
+    user_progress = _ensure_dict(analysis.user_progress, "user_progress")
+    # 2. Stamp it and take it out of the archive.
+    user_progress['focus_at'] = datetime.now(timezone.utc).isoformat()
+    user_progress['archived'] = False
+    _save_progress(db, analysis, user_progress)
+    return {"success": True, "data": {"analysis_id": analysis_id, "focus_at": user_progress['focus_at']}}
+
+
+def _focus_plan_id(db: Session, user: User) -> Optional[int]:
+    """Which plan is in focus: the one focused last; else the newest
+    unarchived plan that is started but not finished; else the newest."""
+    # 1. Every plan, newest first.
+    rows = db.query(BusinessAnalysis).filter(BusinessAnalysis.user_id == user.id).order_by(BusinessAnalysis.created_at.desc()).all()
+    plans = [(a, _ensure_dict(a.user_progress, "user_progress")) for a in rows if _parse_action_plans(a)]
+    live = [(a, up) for a, up in plans if not up.get('archived')]
+    # 2. The one focused last.
+    focused = [(up.get('focus_at'), a.id) for a, up in live if isinstance(up.get('focus_at'), str)]
+    if focused:
+        return max(focused)[1]
+    # 3. The newest one in progress, else the newest at all.
+    for a, up in live:
+        done = len(_ensure_list(up.get('completed_actions', []), "completed_actions"))
+        total = len(_flatten_roadmap_tasks(a))
+        if 0 < done < total or (up.get('mission_config') and done < total):
+            return a.id
+    return live[0][0].id if live else None
+
+
+@router.get("/journal")
+def get_mission_journal(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Progress and reflections (prototype v37): every reflection written
+    under a Mission, newest first, plus every completed Mission's date (for
+    the week chart and active days) and the Chops balance."""
+    try:
+        entries: List[dict] = []
+        completions: List[dict] = []
+        # 1. Every plan with its check-up (the Mission names live there).
+        analyses = db.query(BusinessAnalysis).options(undefer(BusinessAnalysis.checkup)).filter(
+            BusinessAnalysis.user_id == current_user.id
+        ).all()
+        for analysis in analyses:
+            up = _ensure_dict(analysis.user_progress, "user_progress")
+            tasks = _flatten_roadmap_tasks(analysis)
+            if not tasks:
+                continue
+            checkup = _ensure_dict(analysis.checkup, "checkup") if analysis.checkup else {}
+            names = [m for m in (checkup.get('missions') or []) if isinstance(m, dict)]
+            plan_title = (checkup.get('title') or analysis.strategic_priority or analysis.business_goal or '').strip()
+            comments = _ensure_dict(up.get('roadmap_comments', {}), "roadmap_comments")
+            answers = _ensure_dict(up.get('answers', {}), "answers")
+            dates = _ensure_dict(up.get('completion_dates', {}), "completion_dates")
+            done_ids = set(_ensure_list(up.get('completed_actions', []), "completed_actions"))
+            for day, task in enumerate(tasks, 1):
+                step_id = f"{analysis.id}_action_{day}"
+                short = (names[day - 1].get('short') or '').strip() if day <= len(names) else ''
+                # 2. The completed Mission's date.
+                if step_id in done_ids:
+                    completions.append({'analysis_id': analysis.id, 'day': day, 'at': dates.get(step_id)})
+                # 3. Its reflections (the top-level comments under the step);
+                #    the quick answers go on the first one.
+                step_comments = [c for c in (comments.get(task.get('frontend_id')) or [])
+                                 if isinstance(c, dict) and (c.get('text') or '').strip()]
+                for k, c in enumerate(step_comments):
+                    entries.append({
+                        'id': c.get('id') or f"{step_id}_{k}",
+                        'analysis_id': analysis.id,
+                        'day': day,
+                        'mission_short': short or task.get('text') or f"Mission {day}",
+                        'plan_title': plan_title,
+                        'text': c['text'].strip(),
+                        'at': c.get('createdAt'),
+                        'shared': not c.get('private'),
+                        # Only a step's first reflection earned Chops.
+                        'chops': 20 if k == 0 else 0,
+                        'answers': {k2: v for k2, v in answers.get(step_id, {}).items() if k2 != 'at'} if k == 0 and isinstance(answers.get(step_id), dict) else None,
+                    })
+        # 4. Newest first.
+        entries.sort(key=lambda e: e.get('at') or '', reverse=True)
+        return {"success": True, "data": {
+            "entries": entries,
+            "completions": completions,
+            "total_chops": current_user.total_chops or 0,
+            "focus_id": _focus_plan_id(db, current_user),
+        }}
+    except Exception as e:
+        logger.error(f"[Missions] Error building the journal: {type(e).__name__}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to load your journal")
+
+
+@router.post("/{analysis_id}/share-reflection/{day}")
+def share_reflection(
+    analysis_id: int,
+    day: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Share a reflection that was kept private to The Build Room."""
+    # 1. Their own plan and a real Mission.
+    analysis = _own_analysis(db, current_user, analysis_id)
+    tasks = _flatten_roadmap_tasks(analysis)
+    if not (1 <= day <= len(tasks)):
+        raise HTTPException(status_code=400, detail="Invalid Mission")
+    up = _ensure_dict(analysis.user_progress, "user_progress")
+    step_id = f"{analysis_id}_action_{day}"
+    # 2. No longer private: the feed reads private_reflections and each
+    #    comment's own flag.
+    up['private_reflections'] = [s for s in _ensure_list(up.get('private_reflections', []), "private_reflections") if s != step_id]
+    comments = _ensure_dict(up.get('roadmap_comments', {}), "roadmap_comments")
+    for c in comments.get(tasks[day - 1].get('frontend_id')) or []:
+        if isinstance(c, dict):
+            c.pop('private', None)
+    up['roadmap_comments'] = comments
+    _save_progress(db, analysis, up)
+    return {"success": True, "data": {"analysis_id": analysis_id, "day": day, "shared": True}}
 
 
 @router.get("/active")
