@@ -12,10 +12,59 @@ from api.utils.sub_utils import sync_user_subscription
 from database.pg_connections import get_db
 
 # Import PostgreSQL user models
-from database.pg_models import User, CommunityDiscussion, DiscussionLike
+from database.pg_models import User, CommunityDiscussion, DiscussionLike, Subscriptions
 from subscriptions.lifetime_premium import lifetime_premium_active
+from api.routes.user.stats import (
+    _resolve_level,
+    compute_user_execution_score,
+    compute_user_mission_pulse,
+)
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
+
+
+def resolve_user_plan_tier(db: Session, user: User) -> str:
+    """Resolve the user's current plan tier ('starter' | 'pro' | 'premium')."""
+    if lifetime_premium_active(user) or free_trial_active(user):
+        return "premium"
+    if getattr(user, "is_partner", False):
+        partner_until = getattr(user, "partner_premium_until", None)
+        if partner_until:
+            return "premium"
+    sub_status = (getattr(user, "subscription_status", None) or "").lower()
+    if sub_status in ("premium",):
+        return "premium"
+    try:
+        latest_sub = (
+            db.query(Subscriptions)
+            .filter(
+                Subscriptions.user_id == user.id,
+                Subscriptions.status.in_(("completed", "active", "paid", "successful", "succeeded")),
+            )
+            .order_by(Subscriptions.id.desc())
+            .first()
+        )
+        if latest_sub:
+            from subscriptions.commission_service import CommissionService
+            resolved = CommissionService._subscription_tier(latest_sub)
+            if resolved in ("pro", "premium"):
+                return resolved
+    except Exception:
+        pass
+    if sub_status in ("active", "trialing", "pro", "enterprise"):
+        pref = (getattr(user, "preferred_plan_tier", None) or "").lower()
+        return pref if pref in ("pro", "premium") else "pro"
+    return "starter"
+
+
+def _has_paid_profile_features(user: User) -> bool:
+    sub_status = (getattr(user, "subscription_status", None) or "Free").lower()
+    return (
+        sub_status in ("active", "trialing", "pro", "premium", "enterprise")
+        or lifetime_premium_active(user)
+        or free_trial_active(user)
+        or bool(getattr(user, "is_admin", False) or getattr(user, "is_partner", False))
+    )
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -88,6 +137,12 @@ def get_profile(
     raw_expertise = getattr(current_user, 'expertise', None)
     raw_open_to = getattr(current_user, 'open_to', None)
     raw_wins = getattr(current_user, 'recent_wins', None)
+    total_chops = current_user.total_chops or 0
+    level_info = _resolve_level(total_chops)
+    mission_pulse = compute_user_mission_pulse(db, current_user.id, include_private_details=True)
+    execution_score = compute_user_execution_score(db, current_user.id)
+    plan_tier = resolve_user_plan_tier(db, current_user)
+    sub_expires = getattr(current_user, 'subscription_expires_at', None)
 
     return {
         "id": current_user.id,
@@ -112,6 +167,14 @@ def get_profile(
         "is_moderator": bool(getattr(current_user, 'role', None) == 'moderator' or getattr(current_user, 'is_staff', False) or getattr(current_user, 'is_partner', False) or getattr(current_user, 'role', None) in ('staff', 'admin') or getattr(current_user, 'is_admin', False)),
         "subscription_status": current_user.subscription_status or "Free",
         "subscription_plan": current_user.subscription_plan,
+        "plan_tier": plan_tier,
+        "subscription_expires_at": sub_expires.isoformat() if sub_expires else None,
+        "stripe_payment_method_id": getattr(current_user, 'stripe_payment_method_id', None),
+        "has_saved_card": bool(getattr(current_user, 'stripe_payment_method_id', None)),
+        "card_last4": getattr(current_user, 'card_last4', None),
+        "card_brand": getattr(current_user, 'card_brand', None),
+        "card_exp_month": getattr(current_user, 'card_exp_month', None),
+        "card_exp_year": getattr(current_user, 'card_exp_year', None),
         # Can they open the Decision Engine? Subscribers, admins, and new
         # accounts in their free trial (api/routes/dependencies.py).
         "decision_engine_access": has_decision_engine_access(current_user),
@@ -122,8 +185,11 @@ def get_profile(
         # The app shuts the Decision Engine at that moment without a reload.
         "decision_engine_access_ends_at": decision_engine_access_ends_at(current_user),
         "is_beta_user": getattr(current_user, 'is_beta_user', False),
-        "total_chops": current_user.total_chops or 0,
+        "total_chops": total_chops,
         "login_streak": current_user.login_streak or 0,
+        "execution_score": execution_score,
+        "mission_pulse": mission_pulse,
+        **level_info,
         "hide_public_metrics": getattr(current_user, 'hide_public_metrics', False),
         "referral_code": current_user.referral_code or "",
         "expertise": _clean_str_list(raw_expertise, limit=5),
@@ -219,10 +285,7 @@ def update_profile_privacy(
     db: Session = Depends(get_db)
 ):
     """Toggle public metric privacy (Pro/Paid feature only)."""
-    sub_status = (current_user.subscription_status or "Free").lower()
-    is_subscribed = sub_status in ("active", "trialing", "pro", "enterprise")
-
-    if not is_subscribed:
+    if not _has_paid_profile_features(current_user):
         raise HTTPException(
             status_code=403,
             detail="Public metric privacy customization is a Pro feature. Please upgrade your account to enable."
@@ -245,10 +308,7 @@ def update_pinned_posts(
     db: Session = Depends(get_db)
 ):
     """Pin up to 3 favorite Build Room posts to profile (Pro/Paid feature only)."""
-    sub_status = (current_user.subscription_status or "Free").lower()
-    is_subscribed = sub_status in ("active", "trialing", "pro", "enterprise")
-
-    if not is_subscribed:
+    if not _has_paid_profile_features(current_user):
         raise HTTPException(
             status_code=403,
             detail="Pinning favorite decision posts is a Pro feature. Please upgrade your account to enable."
@@ -304,3 +364,14 @@ async def upload_avatar(
     db.commit()
 
     return {"message": "Avatar uploaded successfully", "avatar_url": data_url}
+
+
+@router.delete("/avatar")
+def remove_avatar(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Clear the current user's profile avatar."""
+    current_user.avatar_url = None
+    db.commit()
+    return {"success": True, "message": "Avatar removed", "avatar_url": None}

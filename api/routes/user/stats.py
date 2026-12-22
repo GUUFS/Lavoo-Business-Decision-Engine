@@ -267,6 +267,165 @@ def _resolve_level(chops: int) -> dict:
     }
 
 
+def compute_user_execution_score(db: Session, user_id: int) -> int:
+    """Compute weighted execution score (0..100) safely from analyses and streak."""
+    try:
+        total_analyses = db.query(func.count(BusinessAnalysis.id)).filter(
+            BusinessAnalysis.user_id == user_id
+        ).scalar() or 0
+        streak = _compute_streak(db, user_id)
+        avg_confidence = db.query(func.avg(BusinessAnalysis.confidence_score)).filter(
+            BusinessAnalysis.user_id == user_id,
+            BusinessAnalysis.confidence_score.isnot(None),
+        ).scalar() or 0
+        streak_score = min(100, streak * 14)
+        analyses_score = min(100, total_analyses * 5)
+        return int(
+            (float(avg_confidence) * 0.35)
+            + (streak_score * 0.30)
+            + (analyses_score * 0.35)
+        )
+    except Exception:
+        return 0
+
+
+def compute_user_mission_pulse(
+    db: Session,
+    user_id: int,
+    include_private_details: bool = True,
+) -> dict:
+    """
+    Build the 7-Mission ECG pulse summary from the user's Decision Engine check-ups.
+    Returns empty zeroes cleanly if BusinessAnalysis table is absent (e.g. minimal SQLite tests).
+    """
+    empty = {
+        "analysis_id": None,
+        "total": 7,
+        "done_count": 0,
+        "done_days": [],
+        "next_day": 0,
+        "labels": [],
+        "completed_missions": 0,
+        "completed_steps_total": 0,
+        "lately_missions": [],
+    }
+    try:
+        from decision_engine.voo_study import coerce_dict, coerce_list, flatten_roadmap_tasks
+
+        analyses = (
+            db.query(BusinessAnalysis)
+            .filter(BusinessAnalysis.user_id == user_id)
+            .order_by(BusinessAnalysis.created_at.desc())
+            .all()
+        )
+    except Exception:
+        return empty
+
+    if not analyses:
+        return empty
+
+    seen_priorities: set[str] = set()
+    candidates: list[dict] = []
+    lately_events: list[dict] = []
+    completed_missions = 0
+    completed_steps_total = 0
+
+    for analysis in analyses:
+        action_plans = coerce_list(getattr(analysis, "action_plans", None), "action_plans")
+        roadmap_tasks = flatten_roadmap_tasks(analysis)
+        if not action_plans and not roadmap_tasks:
+            continue
+
+        priority_key = (analysis.strategic_priority or (analysis.business_goal or "")[:80]).strip().lower()
+        if priority_key and priority_key in seen_priorities:
+            continue
+        if priority_key:
+            seen_priorities.add(priority_key)
+
+        tasks = roadmap_tasks or [
+            {
+                "text": (
+                    (p.get("title") or p.get("action_title") or f"Mission {i}")
+                    if isinstance(p, dict)
+                    else f"Mission {i}"
+                ),
+                "frontend_id": None,
+            }
+            for i, p in enumerate(action_plans[:7], 1)
+        ]
+        tasks = tasks[:7]
+        total_steps = len(tasks) or 7
+
+        up = coerce_dict(getattr(analysis, "user_progress", None), f"user_progress[{analysis.id}]")
+        completed_raw = [str(x) for x in coerce_list(up.get("completed_actions"), "completed_actions") if x]
+        completed_set = set(completed_raw)
+        completion_dates = up.get("completion_dates") if isinstance(up.get("completion_dates"), dict) else {}
+
+        done_days: list[int] = []
+        labels: list[str] = []
+        for idx, task in enumerate(tasks):
+            label_text = str(task.get("text") or f"Mission {idx + 1}").strip() if isinstance(task, dict) else f"Mission {idx + 1}"
+            labels.append(label_text[:80])
+            step_key = f"{analysis.id}_action_{idx + 1}"
+            fe_id = task.get("frontend_id") if isinstance(task, dict) else None
+            if step_key in completed_set or (fe_id and str(fe_id) in completed_set) or str(idx + 1) in completed_set:
+                done_days.append(idx)
+                if include_private_details:
+                    ts = completion_dates.get(step_key) or (fe_id and completion_dates.get(str(fe_id))) or (
+                        analysis.updated_at.isoformat() if getattr(analysis, "updated_at", None) else None
+                    )
+                    if ts:
+                        lately_events.append({
+                            "at": ts,
+                            "title": label_text[:80],
+                            "day": idx + 1,
+                            "analysis_id": analysis.id,
+                        })
+
+        if not done_days and completed_set:
+            done_days = list(range(min(len(completed_set), total_steps)))
+
+        done_cnt = len(done_days)
+        completed_steps_total += done_cnt
+        if total_steps > 0 and done_cnt >= total_steps:
+            completed_missions += 1
+
+        next_day = next((i for i in range(total_steps) if i not in done_days), max(0, total_steps - 1))
+        candidates.append({
+            "analysis_id": analysis.id,
+            "total": 7,
+            "step_total": total_steps,
+            "done_count": done_cnt,
+            "done_days": done_days,
+            "next_day": next_day,
+            "labels": labels,
+        })
+
+    if not candidates:
+        return empty
+
+    in_progress = [c for c in candidates if 0 < c["done_count"] < c["step_total"]]
+    if in_progress:
+        primary = max(in_progress, key=lambda c: c["done_count"] / max(1, c["step_total"]))
+    else:
+        completed = [c for c in candidates if c["done_count"] >= c["step_total"]]
+        primary = completed[0] if completed else candidates[0]
+
+    lately_events.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
+
+    return {
+        "analysis_id": primary["analysis_id"],
+        "total": primary["total"],
+        "done_count": primary["done_count"],
+        "done_days": primary["done_days"],
+        "next_day": primary["next_day"],
+        "labels": primary["labels"] if include_private_details else [],
+        "completed_missions": completed_missions,
+        "completed_steps_total": completed_steps_total,
+        "lately_missions": lately_events[:5] if include_private_details else [],
+    }
+
+
 def _compute_streak(db: Session, user_id: int) -> int:
     """Count consecutive days with at least one analysis, going backwards from today.
     Uses a single query fetching all active days in the past year instead of one query per day.
@@ -540,12 +699,17 @@ def get_user_progress(
             execution_score=execution_score,
         )
 
+        mission_pulse = compute_user_mission_pulse(db, user_id, include_private_details=True)
+
         return {
             "total_chops": chops,
             "execution_streak": streak,
             "login_streak": user.login_streak or 0,
             "total_analyses": total_analyses,
             "analyses_last_30_days": analyses_30d,
+            "missions_done": mission_pulse["completed_steps_total"],
+            "completed_missions": mission_pulse["completed_missions"],
+            "mission_pulse": mission_pulse,
             "execution_score": execution_score,
             "pots_earned": pots_earned,
             "build_room_contributions": build_room_contributions,
