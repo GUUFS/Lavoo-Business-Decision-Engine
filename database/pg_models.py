@@ -2873,6 +2873,18 @@ class SignalNewsletterSubscriber(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class SignalEvent(Base):
+    """Tracks real Signal funnel events: view, finish, checkup_click, checkup_start, share."""
+    __tablename__ = "signal_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    signal_id = Column(Integer, ForeignKey("signals.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    event_type = Column(String(40), nullable=False, index=True)
+    problem_tag = Column(String(40), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
 # ─── Signal Pydantic Models ──────────────────────────────────────────────────
 
 class SignalCreate(BaseModel):
@@ -2921,6 +2933,12 @@ class SignalSubscribeRequest(BaseModel):
     """Subscribe an email address to The Signal Monday briefing."""
     email: Optional[str] = None
     source: Optional[str] = "signal_weekly"
+
+
+class SignalEventRequest(BaseModel):
+    """Track a reader or Check-up conversion event on a Signal."""
+    event_type: str
+    problem_tag: Optional[str] = None
 
 
 class SignalAuthorResponse(BaseModel):
