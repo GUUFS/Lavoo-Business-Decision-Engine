@@ -581,6 +581,50 @@ def get_rewards_overview(
         raise HTTPException(status_code=500, detail=f"Failed to fetch rewards overview: {str(e)}")
 
 
+# Opportunities (Rewards -> Opportunities) is not open yet. People can ask to be
+# on the early list, which gets the first 24 hours when it opens. The choice is
+# kept in users.user_metadata["opportunities_list"] (an existing JSON column),
+# so no new table is needed; admins can list everyone where it is true.
+OPPS_LIST_KEY = "opportunities_list"
+
+
+def _opps_list_on(user: User) -> bool:
+    """Whether this user asked to be on the Opportunities early list."""
+    # 1. user_metadata can be empty or hold something other than a dict on old rows.
+    meta = user.user_metadata if isinstance(user.user_metadata, dict) else {}
+    # 2. The flag is a plain true/false.
+    return bool(meta.get(OPPS_LIST_KEY))
+
+
+@router.get("/earnings/opportunities-list")
+def get_opportunities_list(current_user: User = Depends(get_current_user)):
+    """Is the signed-in user on the Opportunities early list?"""
+    return {"on": _opps_list_on(current_user)}
+
+
+@router.post("/earnings/opportunities-list")
+def set_opportunities_list(
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Put the signed-in user on the Opportunities early list, or take them off it."""
+    # 1. Read the wanted state; anything but an explicit false means "on".
+    on = body.get("on") is not False
+    # 2. Copy the metadata into a new dict so SQLAlchemy sees the JSON column change.
+    meta = dict(current_user.user_metadata) if isinstance(current_user.user_metadata, dict) else {}
+    if on:
+        meta[OPPS_LIST_KEY] = True
+        meta[OPPS_LIST_KEY + "_at"] = datetime.now(timezone.utc).isoformat()
+    else:
+        meta.pop(OPPS_LIST_KEY, None)
+        meta.pop(OPPS_LIST_KEY + "_at", None)
+    # 3. Save and answer with the stored state.
+    current_user.user_metadata = meta
+    db.commit()
+    return {"on": on}
+
+
 @router.get("/earnings/health")
 def health_check():
     """Health check endpoint"""
