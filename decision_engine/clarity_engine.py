@@ -47,6 +47,7 @@ from sqlalchemy.orm import Session
 from database.pg_models import ClarityCorpus
 from decision_engine.clarity_reasoner import build_questions, classify_question, extract_facts, reason, start_or_ask
 from decision_engine.step1_ai import needs_step1_ai
+from decision_engine.basics_detector import basic_questions
 
 logger = logging.getLogger(__name__)
 
@@ -472,9 +473,18 @@ def get_clarifying_questions(
 
     # 5. Send the questions to the frontend (it only needs id and question).
     public_questions = [{"id": q["id"], "question": q["question"]} for q in questions]
+    # 6. The three basics (how long, who works, where the customers are):
+    #    only the ones the description does not already say. The page shows
+    #    these as tap questions; none missing and nothing to ask means the
+    #    check-up starts straight away.
+    taps = basic_questions(submission_text)
+    reasoning["trace"].append(
+        f"Basics to ask: {', '.join(t['id'] for t in taps) or 'none (the description says all three)'}."
+    )
     return {
         "needs_clarification": needs_clarification,
         "questions": public_questions,
+        "tap_questions": taps,
         "corpus_id": corpus_id,
         "reasoning": reasoning["trace"],
     }

@@ -66,13 +66,22 @@ def step7(numbers):
     return {"missions": out}
 
 
-STEP8 = {"missions": [{"n": 2, "tools": [
-    {"name": "Google Forms", "website": "x", "for": "for collecting the answers.",
-     "scores": {"job_fit": 95, "fits_how_they_work": 60, "does_the_work": 70, "easy_to_start": 90, "low_cost": 100}},
-    {"name": "Made Up Tool", "for": "doing magic",
-     "scores": {"job_fit": 99, "fits_how_they_work": 99, "does_the_work": 99, "easy_to_start": 99, "low_cost": 99}},
-    {"name": "Google Sheets", "for": "keeping a list",
-     "scores": {"job_fit": 40, "fits_how_they_work": 60, "does_the_work": 70, "easy_to_start": 90, "low_cost": 100}},
+# Step 8 chooses tools step by step (Mission 2, steps 1 and 3; step 9 does not exist).
+STEP8 = {"missions": [{"n": 2, "steps": [
+    {"step": 1, "tools": [
+        {"name": "Google Forms", "website": "x", "for": "for collecting the answers.",
+         "scores": {"job_fit": 95, "fits_how_they_work": 60, "does_the_work": 70, "easy_to_start": 90, "low_cost": 100}},
+        {"name": "Made Up Tool", "for": "doing magic",
+         "scores": {"job_fit": 99, "fits_how_they_work": 99, "does_the_work": 99, "easy_to_start": 99, "low_cost": 99}},
+    ]},
+    {"step": 3, "tools": [
+        {"name": "Google Sheets", "for": "keeping a list",
+         "scores": {"job_fit": 40, "fits_how_they_work": 60, "does_the_work": 70, "easy_to_start": 90, "low_cost": 100}},
+        {"name": "Google Forms", "for": "reading the answers back",
+         "scores": {"job_fit": 80, "fits_how_they_work": 60, "does_the_work": 70, "easy_to_start": 90, "low_cost": 100}},
+    ]},
+    {"step": 9, "tools": [{"name": "Google Sheets", "for": "x",
+        "scores": {"job_fit": 99, "fits_how_they_work": 99, "does_the_work": 99, "easy_to_start": 99, "low_cost": 99}}]},
 ], "auto": "This should be dropped, only one tool is left."}]}
 
 
@@ -166,8 +175,15 @@ def test_tools_must_be_in_the_catalog_and_pass_the_bars():
     assert m2["tools"][0]["for"] == "collecting the answers"           # no "for", no full stop
     assert m2["tools"][0]["website"] == "https://forms.google.com"      # from the catalog
     assert m2["auto"] == ""                                            # one tool: nothing runs together
-    # Missions without jobs get no tool ("No tool needed").
+    # Tools sit on the steps that use them: step 1 and step 3 (Sheets cut,
+    # Forms kept at job fit 80, above the new bar of 75); step 2 has none,
+    # and the made-up step 9 is ignored.
+    assert [t["name"] for t in m2["bites"][0]["tools"]] == ["Google Forms"]
+    assert m2["bites"][1]["tools"] == []
+    assert [t["for"] for t in m2["bites"][2]["tools"]] == ["reading the answers back"]
+    # A Mission the AI gave no tools to has none ("No tool needed").
     assert c["missions"][0]["tools"] == []
+    assert all(b["tools"] == [] for b in c["missions"][0]["bites"])
 
 
 def test_the_tap_answer_sets_the_market_and_only_its_sheet_is_sent():

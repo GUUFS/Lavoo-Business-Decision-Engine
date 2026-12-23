@@ -219,7 +219,7 @@ def format_analysis_for_frontend(analysis: BusinessAnalysis) -> Dict[str, Any]:
 
     # Remove dashes from older saved analyses too. The user's own prompt
     # (business_goal) is left as they typed it.
-    return strip_dashes_deep({
+    out = strip_dashes_deep({
         "analysis_id": analysis.id,
         "business_goal": analysis.business_goal or "",
         # Primary bottleneck
@@ -255,6 +255,18 @@ def format_analysis_for_frontend(analysis: BusinessAnalysis) -> Dict[str, Any]:
         "ai_model_used": analysis.ai_model_used,
         "ai_confidence_score": analysis.confidence_score or 90
     }) | {"business_goal": analysis.business_goal or ""}
+    # An older check-up (no v3.5 "checkup") opens in the new layout too: its
+    # problem, what to stop and roadmap fitted into the same shape, worked
+    # out here and never saved (decision_engine/legacy_checkup.py).
+    if not out.get("checkup"):
+        from decision_engine.legacy_checkup import from_legacy
+        from decision_engine.voo_study import flatten_roadmap_tasks
+        try:
+            out["checkup"] = from_legacy(out, flatten_roadmap_tasks(analysis))
+        except Exception as e:  # never let the conversion break the result page
+            logger.warning(f"[analyzer] could not show analysis {analysis.id} in the new layout: {e}")
+            out["checkup"] = None
+    return out
 
 
 # =========================================================================
