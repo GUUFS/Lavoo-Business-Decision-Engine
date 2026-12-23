@@ -564,6 +564,23 @@ def get_monthly_metrics_for_period(
         raise HTTPException(status_code=500, detail=f"Failed to fetch monthly metrics: {str(e)}")
 
 
+@router.get("/earnings/rewards-overview")
+def get_rewards_overview(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Unified Rewards -> Earnings overview backing v37 UI with real PostgreSQL data."""
+    try:
+        from api.services.rewards_service import compute_rewards_overview
+        return compute_rewards_overview(db, current_user)
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[ERROR] /earnings/rewards-overview: {str(e)}")
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to fetch rewards overview: {str(e)}")
+
+
 @router.get("/earnings/health")
 def health_check():
     """Health check endpoint"""
