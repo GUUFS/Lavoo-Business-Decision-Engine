@@ -2422,8 +2422,9 @@ def _apply_discussion_visibility_filter(query, current_user: Optional[User]):
 
 
 async def _invalidate_respect_cache():
-    """Clear the cached Build Room Most Respected leaderboard across windows."""
+    """Clear cached Build Room Most Respected and Momentum leaderboards."""
     await delete_cached("community:most_respected:*")
+    await delete_cached("community:momentum_leaderboard:*")
 
 
 async def _invalidate_feed_caches():
@@ -6071,24 +6072,56 @@ def get_my_community_profile(
 
 
 @router.get("/leaderboard")
-def get_leaderboard(
-    limit: int = Query(10, le=500),
+async def get_leaderboard(
+    limit: int = Query(100, ge=1, le=500),
+    q: Optional[str] = Query(None),
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: Session = Depends(get_db)
 ):
-    top_users = db.query(User).filter(
-        *_non_bot_active_user_filters()
-    ).order_by(User.total_chops.desc(), User.created_at.asc()).limit(limit).all()
+    """Global Momentum leaderboard across all active human builders (cached snapshot + live user overlay)."""
+    from api.services.rewards_service import compute_momentum_leaderboard
 
-    return {"success": True, "data": [{
-        "rank": idx + 1,
-        "user_id": u.id,
-        "name": u.name,
-        "username": u.username,
-        "total_chops": u.total_chops or 0,
-        "referral_count": u.referral_count or 0,
-        "joined_at": u.created_at.isoformat() if u.created_at else None,
-    } for idx, u in enumerate(top_users)]}
+    cache_key = "community:momentum_leaderboard:v1"
+    snapshot = await get_cached(cache_key)
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("data"), list):
+        snapshot = compute_momentum_leaderboard(db, limit=10000, search=None, current_user=None)
+        await set_cached(cache_key, snapshot, ttl_seconds=60)
+
+    all_rows = snapshot.get("data") or []
+    me_id = current_user.id if current_user and hasattr(current_user, "id") else None
+    me_entry = None
+    above_entry = None
+
+    overlay_rows = []
+    for idx, row in enumerate(all_rows):
+        is_me = bool(me_id is not None and row.get("user_id") == me_id)
+        if row.get("is_current_user") != is_me:
+            item = {**row, "is_current_user": is_me}
+        else:
+            item = row
+        overlay_rows.append(item)
+        if is_me:
+            me_entry = item
+            if idx > 0:
+                above_entry = overlay_rows[idx - 1]
+
+    if isinstance(q, str) and q.strip():
+        needle = q.strip().lower()
+        filtered = [
+            r for r in overlay_rows
+            if needle in (r.get("name") or "").lower() or needle in (r.get("username") or "").lower()
+        ]
+    else:
+        filtered = overlay_rows
+
+    return {
+        "success": True,
+        "total_builders": snapshot.get("total_builders", len(overlay_rows)),
+        "weights": snapshot.get("weights"),
+        "data": filtered[:limit],
+        "me": me_entry,
+        "above": above_entry,
+    }
 
 
 @router.get("/most-respected")
