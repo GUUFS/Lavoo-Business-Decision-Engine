@@ -130,11 +130,31 @@ def _crisp_daily_line(signal: Signal) -> str:
     candidate = str(meta.get("key_line") or meta.get("decision") or signal.excerpt or signal.title or "").strip()
     if not candidate:
         return signal.title or "Today's Signal"
-    # Take first clean sentence so the 34px display hero stays punchy and calm
+    # Take first clean sentence so the display hero stays punchy and calm
     first_sentence = re.split(r"(?<=[.!?])\s+", candidate)[0].strip()
-    if len(first_sentence) > 135:
-        first_sentence = first_sentence[:132].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
+    if len(first_sentence) > 115:
+        first_sentence = first_sentence[:112].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
     return first_sentence
+
+
+def _crisp_daily_why(signal: Signal, daily_line: str) -> str:
+    """Reasoning text revealed by 'Why this is true', avoiding repeating daily_line verbatim."""
+    meta = signal.editorial_meta if isinstance(signal.editorial_meta, dict) else {}
+    excerpt = str(signal.excerpt or "").strip()
+    decision = str(meta.get("decision") or "").strip()
+    points = [str(p).strip() for p in (meta.get("points") or []) if str(p).strip()]
+    line_norm = daily_line.strip().lower()
+
+    if excerpt and excerpt.lower() != line_norm:
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", excerpt) if s.strip()]
+        if len(sentences) > 1 and sentences[0].lower() == line_norm:
+            return " ".join(sentences[1:])
+        return excerpt
+    if decision and decision.lower() != line_norm:
+        return decision
+    if points:
+        return points[0]
+    return excerpt or ""
 
 # The featured grid on the /blog homepage (the big card + 2 mini cards)
 # shows exactly this many posts. Enforced everywhere is_featured can be
@@ -706,8 +726,9 @@ def get_signal_briefing(
     daily_source = published[0] if published else None
     daily_signal = fmt(daily_source)
     if daily_signal and daily_source:
-        daily_signal["daily_line"] = _crisp_daily_line(daily_source)
-        daily_signal["daily_why"] = daily_source.excerpt or ""
+        daily_line = _crisp_daily_line(daily_source)
+        daily_signal["daily_line"] = daily_line
+        daily_signal["daily_why"] = _crisp_daily_why(daily_source, daily_line)
     weekly_signal = fmt(pinned_or_featured)
 
     top_read = [
@@ -809,7 +830,11 @@ def update_reader_state(
     if payload.move_action and isinstance(payload.move_action, dict):
         act = payload.move_action.get("action")
         moves = [dict(m) for m in (state.moves or []) if isinstance(m, dict)]
-        sid = payload.move_action.get("signal_id")
+        raw_sid = payload.move_action.get("signal_id")
+        try:
+            sid = int(raw_sid) if raw_sid is not None else None
+        except (TypeError, ValueError):
+            sid = None
         if act == "add" and sid is not None:
             text_val = str(payload.move_action.get("text") or "").strip()[:300]
             if text_val and not any(m.get("signal_id") == sid for m in moves):
@@ -1842,7 +1867,7 @@ def delete_comment(
 def list_all_signals_for_moderator(
     response: Response,
     page:   int           = Query(default=1, ge=1),
-    limit:  int           = Query(default=10, ge=1, le=50),
+    limit:  int           = Query(default=50, ge=1, le=100),
     status: Optional[str] = Query(default=None),
     current_user: User    = Depends(get_current_user),
     db:     Session       = Depends(get_db),
