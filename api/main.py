@@ -1813,6 +1813,17 @@ def run_heavy_schema_migrations():
             created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
         );
         """,
+        """
+        CREATE TABLE IF NOT EXISTS signal_events (
+            id SERIAL PRIMARY KEY,
+            signal_id INTEGER NOT NULL REFERENCES signals(id) ON DELETE CASCADE,
+            user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            event_type VARCHAR(40) NOT NULL,
+            problem_tag VARCHAR(40),
+            created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_signal_events_signal_type ON signal_events(signal_id, event_type);",
     ]
     db = SessionLocal()
     try:

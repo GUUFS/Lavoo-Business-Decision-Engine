@@ -35,6 +35,7 @@ from database.pg_models import (
     SignalBookmark,
     SignalReaderState,
     SignalNewsletterSubscriber,
+    SignalEvent,
     BusinessAnalysis,
     SignalCreate,
     SignalUpdate,
@@ -42,6 +43,7 @@ from database.pg_models import (
     SignalCommentUpdate,
     SignalReaderStateUpdate,
     SignalSubscribeRequest,
+    SignalEventRequest,
     UserRole,
 )
 from api.routes.dependencies import get_current_user, get_current_user_optional
@@ -58,6 +60,81 @@ LIKE_CHOPS    = 2
 COMMENT_CHOPS = 5
 
 VALID_STATUSES = {"draft", "published", "archived"}
+VALID_STAGES = {"Idea", "Writing", "Review", "Scheduled", "Published"}
+VALID_SIGNAL_EVENTS = {"view", "finish", "checkup_click", "checkup_start", "share"}
+PROBLEM_LABELS = {
+    "idea": "Picking an idea",
+    "pricing": "Pricing & money",
+    "customers": "Getting customers",
+    "offer": "Your offer",
+    "tools": "Tools & AI",
+    "hiring": "Hiring & time",
+    "decisions": "Hard decisions",
+}
+
+_PROBLEM_KEYWORDS = {
+    "pricing": ("price", "pricing", "cash", "margin", "profit", "discount", "invoice", "cost", "revenue"),
+    "customers": ("customer", "customers", "sales", "lead", "leads", "client", "retention", "churn", "channel"),
+    "offer": ("offer", "package", "packaging", "positioning", "value", "tier", "product"),
+    "tools": ("tool", "tools", "ai", "automation", "software", "workflow", "agent"),
+    "hiring": ("hire", "hiring", "team", "delegate", "delegation", "staff", "time", "operator"),
+    "idea": ("idea", "niche", "market", "launch", "validate", "validation", "start"),
+    "decisions": ("decision", "priority", "focus", "bottleneck", "diagnosis", "strategy"),
+}
+
+
+def _normalize_problem_tag(raw: Optional[str]) -> Optional[str]:
+    val = str(raw or "").strip().lower()
+    if not val:
+        return None
+    if val in PROBLEM_LABELS:
+        return val
+    for slug, label in PROBLEM_LABELS.items():
+        if val == label.lower() or slug in val:
+            return slug
+    return None
+
+
+def _infer_problem_tag(signal: Signal) -> str:
+    meta = signal.editorial_meta if isinstance(signal.editorial_meta, dict) else {}
+    explicit = _normalize_problem_tag(meta.get("problem_tag"))
+    if explicit:
+        return explicit
+    haystack = " ".join([
+        signal.title or "",
+        signal.excerpt or "",
+        signal.category or "",
+        " ".join(signal.tags or []),
+    ]).lower()
+    best_slug = "decisions"
+    best_hits = 0
+    for slug, words in _PROBLEM_KEYWORDS.items():
+        hits = sum(1 for w in words if w in haystack)
+        if hits > best_hits:
+            best_hits = hits
+            best_slug = slug
+    return best_slug
+
+
+def _signal_stage(signal: Signal) -> str:
+    meta = signal.editorial_meta if isinstance(signal.editorial_meta, dict) else {}
+    stage = str(meta.get("stage") or "").strip()
+    if stage in VALID_STAGES:
+        return stage
+    return "Published" if signal.status == "published" else ("Scheduled" if meta.get("scheduled_for") else "Writing")
+
+
+def _crisp_daily_line(signal: Signal) -> str:
+    """Short punchy thesis displayed on The Signal dark hero card."""
+    meta = signal.editorial_meta if isinstance(signal.editorial_meta, dict) else {}
+    candidate = str(meta.get("key_line") or meta.get("decision") or signal.excerpt or signal.title or "").strip()
+    if not candidate:
+        return signal.title or "Today's Signal"
+    # Take first clean sentence so the 34px display hero stays punchy and calm
+    first_sentence = re.split(r"(?<=[.!?])\s+", candidate)[0].strip()
+    if len(first_sentence) > 135:
+        first_sentence = first_sentence[:132].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
+    return first_sentence
 
 # The featured grid on the /blog homepage (the big card + 2 mini cards)
 # shows exactly this many posts. Enforced everywhere is_featured can be
@@ -310,37 +387,56 @@ def _format_reader_state(state: Optional[SignalReaderState], bookmarked_ids: lis
     }
 
 
-def _match_signals_to_analysis(signals_list: list[Signal], analysis: BusinessAnalysis, limit: int = 3) -> tuple[str, list[Signal]]:
+def _match_signals_to_analysis(
+    signals_list: list[Signal],
+    analysis: BusinessAnalysis,
+    limit: int = 3,
+    completed_ids: Optional[set[int]] = None,
+) -> tuple[str, list[Signal]]:
     """Rank published Signal posts by relevance to a founder's latest check-up bottleneck."""
     pb = analysis.primary_bottleneck if isinstance(analysis.primary_bottleneck, dict) else {}
     constraint_title = str(pb.get("title") or "").strip()
     constraint_desc = str(pb.get("description") or "").strip()
     priority = str(analysis.strategic_priority or "").strip()
     goal = str(analysis.business_goal or "").strip()
-    headline = constraint_title or priority or goal or "Your latest check-up"
+    raw_headline = constraint_title or priority or goal or "Your latest check-up"
+    # Keep headline concise in v37 hero strip ("Because your check-up found: ...")
+    headline = raw_headline if len(raw_headline) <= 95 else raw_headline[:92].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
 
     raw_text = f"{constraint_title} {constraint_desc} {priority} {goal}".lower()
     stop = {"with", "that", "this", "from", "your", "have", "they", "what", "when", "into", "more", "than", "about"}
     tokens = {w for w in re.findall(r"[a-z]{4,}", raw_text) if w not in stop}
 
-    def score_signal(sig: Signal) -> tuple[int, float]:
+    target_problems = {
+        slug for slug, words in _PROBLEM_KEYWORDS.items()
+        if any(w in raw_text for w in words)
+    }
+
+    def score_signal(sig: Signal) -> tuple[int, int, float]:
         meta = sig.editorial_meta if isinstance(sig.editorial_meta, dict) else {}
+        sig_problem = _infer_problem_tag(sig)
+        unread_bonus = 1 if (not completed_ids or sig.id not in completed_ids) else 0
         haystack = " ".join([
             sig.title or "",
             sig.excerpt or "",
             sig.category or "",
             " ".join(sig.tags or []),
-            str(meta.get("problem_tag") or ""),
+            sig_problem,
             str(meta.get("decision") or ""),
+            str(meta.get("key_line") or ""),
         ]).lower()
         hits = sum(2 if tok in (sig.title or "").lower() else 1 for tok in tokens if tok in haystack)
+        if sig_problem in target_problems:
+            hits += 4
         if sig.category and "diagnosis" in sig.category.lower():
             hits += 1
         ts = sig.published_at.timestamp() if sig.published_at else 0.0
-        return (hits, ts)
+        return (unread_bonus, hits, ts)
 
     ranked = sorted(signals_list, key=score_signal, reverse=True)
-    return headline, ranked[:limit]
+    unread_only = [s for s in ranked if not completed_ids or s.id not in completed_ids]
+    pool = unread_only if unread_only else ranked
+    return headline, pool[:limit]
 
 
 def _format_signal(
@@ -392,6 +488,8 @@ def _format_signal(
         "cover_image_url": (_cover_link(signal) or signal.cover_image_url) if public else signal.cover_image_url,
         "cover_image_data": None if public else signal.cover_image_data,
         "category":        signal.category,
+        "problem_tag":     _infer_problem_tag(signal),
+        "stage":           _signal_stage(signal),
         "tags":            signal.tags,
         "editorial_meta":  signal.editorial_meta,
         "status":          signal.status,
@@ -605,7 +703,11 @@ def get_signal_briefing(
         return _format_signal(s, current_user_id=uid, public=True, liked_ids=liked_ids, bookmarked_ids=bookmarked_set)
 
     pinned_or_featured = next((s for s in published if s.is_pinned), None) or next((s for s in published if s.is_featured), None) or (published[0] if published else None)
-    daily_signal = fmt(published[0] if published else None)
+    daily_source = published[0] if published else None
+    daily_signal = fmt(daily_source)
+    if daily_signal and daily_source:
+        daily_signal["daily_line"] = _crisp_daily_line(daily_source)
+        daily_signal["daily_why"] = daily_source.excerpt or ""
     weekly_signal = fmt(pinned_or_featured)
 
     top_read = [
@@ -617,7 +719,10 @@ def get_signal_briefing(
         )[:4]
     ]
 
+    completed_set = {int(x) for x in (reader_payload.get("completed_ids") or []) if str(x).isdigit()}
+
     for_you = None
+    home_signal = fmt(next((s for s in published if s.id not in completed_set), None) or daily_source)
     if uid and published:
         latest_analysis = (
             db.query(BusinessAnalysis)
@@ -626,16 +731,21 @@ def get_signal_briefing(
             .first()
         )
         if latest_analysis:
-            constraint_headline, matched = _match_signals_to_analysis(published, latest_analysis, limit=3)
+            constraint_headline, matched = _match_signals_to_analysis(
+                published, latest_analysis, limit=3, completed_ids=completed_set
+            )
             for_you = {
                 "analysis_id": latest_analysis.id,
                 "constraint": constraint_headline,
                 "signals": [fmt(s) for s in matched],
             }
+            if matched:
+                home_signal = fmt(matched[0])
 
     return {
         "daily_signal": daily_signal,
         "weekly_signal": weekly_signal,
+        "home_signal": home_signal,
         "top_read": top_read,
         "for_you": for_you,
         "reader": reader_payload,
@@ -683,6 +793,18 @@ def update_reader_state(
                 comp.append(payload.signal_id)
                 state.completed_ids = comp
                 flag_modified(state, "completed_ids")
+                try:
+                    sig_row = db.query(Signal).filter(Signal.id == payload.signal_id).first()
+                    if sig_row:
+                        with db.begin_nested():
+                            db.add(SignalEvent(
+                                signal_id=sig_row.id,
+                                user_id=current_user.id,
+                                event_type="finish",
+                                problem_tag=_infer_problem_tag(sig_row),
+                            ))
+                except Exception as ev_err:
+                    logger.warning(f"Signal finish event log skipped: {ev_err}")
 
     if payload.move_action and isinstance(payload.move_action, dict):
         act = payload.move_action.get("action")
@@ -765,13 +887,42 @@ def subscribe_signal_briefing(
     return {"status": "success", "email": raw_email, "subscribed": True, "message": "Subscribed to the Monday briefing."}
 
 
+@router.post("/{signal_id}/event")
+def track_signal_event(
+    signal_id: int,
+    payload: SignalEventRequest,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Record a real Signal engagement or Check-up conversion event in PostgreSQL."""
+    ev_type = str(payload.event_type or "").strip().lower()
+    if ev_type not in VALID_SIGNAL_EVENTS:
+        raise HTTPException(status_code=400, detail=f"Invalid event_type. Must be one of: {', '.join(sorted(VALID_SIGNAL_EVENTS))}.")
+
+    signal = db.query(Signal).filter(Signal.id == signal_id, Signal.status == "published").first()
+    if not signal:
+        raise HTTPException(status_code=404, detail="Signal not found.")
+
+    uid = current_user.id if isinstance(current_user, User) else None
+    ptag = _normalize_problem_tag(payload.problem_tag) or _infer_problem_tag(signal)
+    ev = SignalEvent(
+        signal_id=signal.id,
+        user_id=uid,
+        event_type=ev_type,
+        problem_tag=ptag,
+    )
+    db.add(ev)
+    db.commit()
+    return {"status": "success", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag}
+
+
 @router.get("/manage/analytics")
 def get_signal_analytics(
     response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Real PostgreSQL engagement analytics across Signals for moderators and admins."""
+    """Real PostgreSQL engagement, conversion funnel, and Voo editorial recommendations."""
     response.headers["Cache-Control"] = "no-store"
     _require_moderator(current_user)
 
@@ -781,6 +932,7 @@ def get_signal_analytics(
 
     all_posts = query.order_by(desc(Signal.published_at), desc(Signal.created_at)).all()
     post_ids = [s.id for s in all_posts]
+    post_id_set = set(post_ids)
 
     bookmark_counts: dict[int, int] = {}
     if post_ids:
@@ -798,9 +950,20 @@ def get_signal_analytics(
     for (comp_list,) in db.query(SignalReaderState.completed_ids).all():
         if isinstance(comp_list, list):
             for sid in comp_list:
-                if sid in set(post_ids):
+                if sid in post_id_set:
                     completion_counts[sid] = completion_counts.get(sid, 0) + 1
                     total_completed_reads += 1
+
+    # Event counts stored in signal_events
+    event_counts: dict[tuple[int, str], int] = {}
+    if post_ids:
+        for sid, etype, cnt in (
+            db.query(SignalEvent.signal_id, SignalEvent.event_type, func.count(SignalEvent.id))
+            .filter(SignalEvent.signal_id.in_(post_ids))
+            .group_by(SignalEvent.signal_id, SignalEvent.event_type)
+            .all()
+        ):
+            event_counts[(sid, etype)] = int(cnt)
 
     subscribers_count = db.query(SignalNewsletterSubscriber).filter(
         SignalNewsletterSubscriber.is_active == True  # noqa: E712
@@ -810,15 +973,20 @@ def get_signal_analytics(
     total_likes = sum(s.like_count or 0 for s in all_posts)
     total_comments = sum(s.comment_count or 0 for s in all_posts)
     total_bookmarks = sum(bookmark_counts.values())
+    total_checkup_clicks = sum(event_counts.get((s.id, "checkup_click"), 0) for s in all_posts)
+    total_checkup_starts = sum(event_counts.get((s.id, "checkup_start"), 0) for s in all_posts)
+    total_shares = sum(event_counts.get((s.id, "share"), 0) for s in all_posts)
     published_posts = [s for s in all_posts if s.status == "published"]
-    draft_posts = [s for s in all_posts if s.status == "draft"]
+    draft_posts = [s for s in all_posts if s.status != "published"]
 
-    # 30-day activity series from real likes & comments timestamps
+    # 30-day activity series from real timestamps
     now = datetime.now(timezone.utc)
     day_keys = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(29, -1, -1)]
     likes_by_day: dict[str, int] = {k: 0 for k in day_keys}
     comments_by_day: dict[str, int] = {k: 0 for k in day_keys}
     bookmarks_by_day: dict[str, int] = {k: 0 for k in day_keys}
+    views_by_day: dict[str, int] = {k: 0 for k in day_keys}
+    checkups_by_day: dict[str, int] = {k: 0 for k in day_keys}
 
     if post_ids:
         since = now - timedelta(days=30)
@@ -845,44 +1013,130 @@ def get_signal_analytics(
                 k = dt.strftime("%Y-%m-%d")
                 if k in bookmarks_by_day:
                     bookmarks_by_day[k] += 1
+        for etype, dt in db.query(SignalEvent.event_type, SignalEvent.created_at).filter(
+            SignalEvent.signal_id.in_(post_ids), SignalEvent.created_at >= since
+        ).all():
+            if dt:
+                k = dt.strftime("%Y-%m-%d")
+                if etype == "view" and k in views_by_day:
+                    views_by_day[k] += 1
+                elif etype in ("checkup_click", "checkup_start") and k in checkups_by_day:
+                    checkups_by_day[k] += 1
 
     timeseries = [
         {
             "date": k,
+            "views": views_by_day[k],
+            "checkups": checkups_by_day[k],
             "likes": likes_by_day[k],
             "comments": comments_by_day[k],
             "bookmarks": bookmarks_by_day[k],
-            "interactions": likes_by_day[k] + comments_by_day[k] + bookmarks_by_day[k],
+            "interactions": views_by_day[k] + likes_by_day[k] + comments_by_day[k] + bookmarks_by_day[k],
         }
         for k in day_keys
     ]
 
     desk_breakdown: dict[str, dict] = {}
+    problem_breakdown: dict[str, dict] = {
+        slug: {
+            "slug": slug,
+            "label": label,
+            "count": 0,
+            "views": 0,
+            "checkup_starts": 0,
+        }
+        for slug, label in PROBLEM_LABELS.items()
+    }
     for s in published_posts:
         cat = s.category or "Uncategorized"
-        entry = desk_breakdown.setdefault(cat, {"category": cat, "count": 0, "views": 0, "likes": 0, "comments": 0})
+        entry = desk_breakdown.setdefault(cat, {
+            "category": cat,
+            "count": 0,
+            "views": 0,
+            "likes": 0,
+            "comments": 0,
+            "checkup_starts": 0,
+        })
         entry["count"] += 1
         entry["views"] += s.view_count or 0
         entry["likes"] += s.like_count or 0
         entry["comments"] += s.comment_count or 0
+        starts = event_counts.get((s.id, "checkup_start"), 0)
+        entry["checkup_starts"] += starts
 
-    pieces = [
-        {
+        pslug = _infer_problem_tag(s)
+        p_entry = problem_breakdown[pslug]
+        p_entry["count"] += 1
+        p_entry["views"] += s.view_count or 0
+        p_entry["checkup_starts"] += starts
+
+    pieces = []
+    for s in all_posts:
+        views_n = s.view_count or 0
+        clicks_n = event_counts.get((s.id, "checkup_click"), 0)
+        starts_n = event_counts.get((s.id, "checkup_start"), 0)
+        rate_100 = round((starts_n / views_n) * 100, 1) if views_n > 0 else 0.0
+        pieces.append({
             "id": s.id,
             "title": s.title,
             "slug": s.slug,
             "category": s.category or "The Signal",
+            "problem_tag": _infer_problem_tag(s),
+            "stage": _signal_stage(s),
             "status": s.status,
             "published_at": s.published_at.isoformat() if s.published_at else None,
             "read_time": s.read_time or "3 min read",
-            "view_count": s.view_count or 0,
+            "view_count": views_n,
             "like_count": s.like_count or 0,
             "comment_count": s.comment_count or 0,
             "bookmark_count": bookmark_counts.get(s.id, 0),
             "completion_count": completion_counts.get(s.id, 0),
+            "checkup_clicks": clicks_n,
+            "checkup_starts": starts_n,
+            "rate_per_100": rate_100,
+        })
+
+    # Real Voo editorial recommendation from DB topic coverage + performance
+    ranked_problems = sorted(
+        problem_breakdown.values(),
+        key=lambda p: (p["checkup_starts"], p["views"], p["count"]),
+        reverse=True,
+    )
+    under_covered = sorted(
+        problem_breakdown.values(),
+        key=lambda p: (p["count"], p["views"]),
+    )
+    top_piece = max(
+        published_posts,
+        key=lambda s: (event_counts.get((s.id, "checkup_start"), 0), s.view_count or 0),
+        default=None,
+    )
+    waiting_review = [s for s in draft_posts if _signal_stage(s) == "Review"]
+
+    if not published_posts:
+        voo_insight = {
+            "meta": "What to write next",
+            "headline": "Publish your first Signal piece",
+            "text": "The Signal does not have a live piece yet. Start in Studio with one founder constraint — Pricing & money or Your offer — and attach a Decision Engine check-up prompt.",
+            "recommended_topic": "pricing",
+            "top_piece_id": None,
         }
-        for s in all_posts
-    ]
+    else:
+        strongest = ranked_problems[0]
+        gap_topic = next((p for p in under_covered if p["count"] == 0), under_covered[0])
+        review_note = f" {len(waiting_review)} draft is waiting in Review." if waiting_review else ""
+        top_ref = f'"{top_piece.title}" ({top_piece.view_count or 0} views)' if top_piece else strongest["label"]
+        voo_insight = {
+            "meta": "What to write next",
+            "headline": f"Write next for {gap_topic['label']}",
+            "text": (
+                f"{top_ref} is currently your strongest performer"
+                f"{f' with {total_checkup_starts} Check-up starts attributed' if total_checkup_starts > 0 else ''}. "
+                f"\"{gap_topic['label']}\" currently has {gap_topic['count']} published pieces across {len(published_posts)} total — a high-leverage gap to cover next.{review_note}"
+            ).strip(),
+            "recommended_topic": gap_topic["slug"],
+            "top_piece_id": top_piece.id if top_piece else None,
+        }
 
     return {
         "summary": {
@@ -894,11 +1148,22 @@ def get_signal_analytics(
             "total_comments": total_comments,
             "total_bookmarks": total_bookmarks,
             "total_completions": total_completed_reads,
+            "total_checkup_clicks": total_checkup_clicks,
+            "total_checkup_starts": total_checkup_starts,
+            "total_shares": total_shares,
             "subscribers_count": subscribers_count,
         },
+        "funnel": {
+            "views": total_views,
+            "completions": total_completed_reads,
+            "checkup_clicks": total_checkup_clicks,
+            "checkup_starts": total_checkup_starts,
+        },
         "desks": sorted(desk_breakdown.values(), key=lambda x: x["views"], reverse=True),
+        "problems": ranked_problems,
         "timeseries_30d": timeseries,
         "pieces": pieces,
+        "voo_insight": voo_insight,
     }
 
 
@@ -971,6 +1236,16 @@ def get_signal(
     # Increment view count without a full model refresh
     signal.view_count = (signal.view_count or 0) + 1
     _keep_edit_date(signal)  # a counter changed, not the post
+    try:
+        with db.begin_nested():
+            db.add(SignalEvent(
+                signal_id=signal.id,
+                user_id=current_user.id if isinstance(current_user, User) else None,
+                event_type="view",
+                problem_tag=_infer_problem_tag(signal),
+            ))
+    except Exception as ev_err:
+        logger.warning(f"Signal view event log skipped: {ev_err}")
     db.commit()
     db.refresh(signal)
 
@@ -1194,6 +1469,7 @@ def delete_signal(
         )
 
     if permanent:
+        db.query(SignalEvent).filter(SignalEvent.signal_id == signal_id).delete(synchronize_session=False)
         db.query(SignalBookmark).filter(SignalBookmark.signal_id == signal_id).delete(synchronize_session=False)
         db.query(SignalLike).filter(SignalLike.signal_id == signal_id).delete(synchronize_session=False)
         db.query(SignalComment).filter(SignalComment.signal_id == signal_id).delete(synchronize_session=False)

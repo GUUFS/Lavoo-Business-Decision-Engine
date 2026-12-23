@@ -160,11 +160,20 @@ def test_signal_v37_bookmark_reader_state_briefing_and_analytics(db):
 
     briefing = run_handler(get_signal_briefing(Response(), db, reader))
     assert briefing["weekly_signal"]["id"] == created["id"]
+    assert briefing["daily_signal"]["daily_line"]
+    assert briefing["home_signal"]["id"] == created["id"]
     assert briefing["for_you"]["constraint"] == "Pricing leakage"
     assert created["id"] in briefing["reader"]["bookmarked_ids"]
     assert briefing["reader"]["weekly_subscribed"] is True
+
+    from api.routes.signals.signals import track_signal_event
+    from database.pg_models import SignalEventRequest
+    ev_res = run_handler(track_signal_event(created["id"], SignalEventRequest(event_type="checkup_start"), db, reader))
+    assert ev_res["event_type"] == "checkup_start"
 
     analytics = run_handler(get_signal_analytics(Response(), author, db))
     assert analytics["summary"]["published_count"] >= 1
     assert analytics["summary"]["total_bookmarks"] >= 1
     assert analytics["summary"]["subscribers_count"] >= 1
+    assert analytics["funnel"]["checkup_starts"] >= 1
+    assert analytics["voo_insight"]["headline"]
