@@ -7,7 +7,7 @@ from jose import jwt, JWTError
 import traceback
 
 from database.pg_connections import get_db
-from database.pg_models import User, Review, Conversation
+from database.pg_models import User, Review, Conversation, DisplayedReview
 
 # Try to import from login.py, with detailed error handling
 try:
@@ -104,6 +104,19 @@ def get_current_user(
 
 
 # Helper function
+# Status words an admin can set that mean a review is public.
+LIVE_REVIEW_STATUSES = ("published", "approved", "live")
+
+
+def _review_is_live(review: Review, db: Session) -> bool:
+    """Whether a review is public: chosen for the homepage, or marked published."""
+    # 1. An admin picked it for the homepage.
+    if db.query(DisplayedReview).filter(DisplayedReview.review_id == review.id).first():
+        return True
+    # 2. Or its status says it is public.
+    return (review.status or "").strip().lower() in LIVE_REVIEW_STATUSES
+
+
 def format_review_response(review: Review, db: Session) -> dict:
     """Format review with conversation metadata"""
     try:
@@ -136,7 +149,10 @@ def format_review_response(review: Review, db: Session) -> dict:
             "admin_response": admin_response,
             "conversation_count": conversation_count,
             "unread_messages": unread_messages,
-            "has_conversation": conversation_count > 0
+            "has_conversation": conversation_count > 0,
+            # Live = everyone can read it: an admin picked it for the homepage, or
+            # marked it published. Anything else is waiting for approval.
+            "is_live": _review_is_live(review, db),
         }
     except Exception as e:
         print(f"Error formatting review response: {str(e)}")
@@ -162,30 +178,53 @@ def create_review(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Submit a new review"""
+    """Submit a review, or change yours: one review per person (prototype v37).
+
+    A person who already has a review gets it replaced (their newest one), not a
+    second one. A changed review goes back for approval: its status returns to
+    "Submitted" and it comes off the homepage until an admin picks it again, so
+    words nobody has approved are never shown publicly. Replies on it are kept.
+    """
     try:
-        print(f"Creating review for user {current_user.id}")
-        
-        db_review = Review(
-            user_id=current_user.id,
-            business_name=review.get("business_name"),
-            review_title=review.get("review_title"),
-            rating=review.get("rating"),
-            review_text=review.get("review_text"),
-            category=review.get("category", "General")
+        # 1. The person's newest review, if they have one.
+        existing = (
+            db.query(Review)
+            .filter(Review.user_id == current_user.id)
+            .order_by(Review.date_submitted.desc(), Review.id.desc())
+            .first()
         )
-        db.add(db_review)
+        if existing:
+            # 2a. Replace it with the new words and send it back for approval.
+            existing.business_name = review.get("business_name", existing.business_name)
+            existing.review_title = review.get("review_title", existing.review_title)
+            existing.rating = review.get("rating", existing.rating)
+            existing.review_text = review.get("review_text", existing.review_text)
+            existing.category = review.get("category", existing.category or "General")
+            existing.status = "Submitted"
+            existing.date_submitted = datetime.now(timezone.utc)
+            db.query(DisplayedReview).filter(DisplayedReview.review_id == existing.id).delete()
+            db_review = existing
+        else:
+            # 2b. Their first review.
+            db_review = Review(
+                user_id=current_user.id,
+                business_name=review.get("business_name"),
+                review_title=review.get("review_title"),
+                rating=review.get("rating"),
+                review_text=review.get("review_text"),
+                category=review.get("category", "General")
+            )
+            db.add(db_review)
+        # 3. Save and answer with the stored review.
         db.commit()
         db.refresh(db_review)
-        
-        print(f"✅ Review created successfully: {db_review.id}")
         return format_review_response(db_review, db)
-        
+
     except Exception as e:
         db.rollback()
-        print(f"❌ Error creating review: {str(e)}")
+        print(f"❌ Error saving review: {str(e)}")
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"Error creating review: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error saving review: {str(e)}")
 
 
 @router.get("/reviews")
