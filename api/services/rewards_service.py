@@ -317,9 +317,9 @@ def _build_level_band(total_chops: int) -> Dict[str, Any]:
     """Resolve the user's live 51-level standing and 6-card Builder milestone track."""
     lvl = _resolve_level(total_chops)
     current_num = lvl["level"]
-    band_start = ((current_num - 1) // 6) * 6
-    if band_start + 6 > len(STATS_LEVELS):
-        band_start = max(0, len(STATS_LEVELS) - 6)
+    # The six cards (prototype v37): the level before yours, yours, and the next
+    # four. At the start and the end of the ladder the window stays six long.
+    band_start = max(0, min(current_num - 2, len(STATS_LEVELS) - 6))
 
     band_slice = STATS_LEVELS[band_start : band_start + 6]
     track = []
@@ -341,6 +341,11 @@ def _build_level_band(total_chops: int) -> Dict[str, Any]:
         "band_start_level": track[0]["level"] if track else 1,
         "band_end_level": track[-1]["level"] if track else 6,
         "track": track,
+        # Every level, for "See all 51 levels" (name and the Chops to reach it).
+        "all_levels": [
+            {"level": item["level"], "title": item["title"], "min_chops": item["min_chops"]}
+            for item in STATS_LEVELS
+        ],
     }
 
 

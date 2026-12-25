@@ -45,3 +45,19 @@ def test_a_published_review_is_live(db):
     db.commit()
     from api.routes.support.reviews import format_review_response
     assert format_review_response(row, db)["is_live"] is True
+
+
+def test_only_the_writer_can_delete_a_review(db):
+    import pytest
+    from fastapi import HTTPException
+    from api.routes.support.reviews import delete_my_review
+    writer, other = _person(db, "writer@review.test"), _person(db, "other@review.test")
+    out = create_review({"rating": 3, "review_text": "Okay so far.", "review_title": "Okay",
+                         "business_name": "Lavoo"}, writer, db)
+    # 1. Someone else cannot delete it.
+    with pytest.raises(HTTPException) as e:
+        delete_my_review(out["id"], other, db)
+    assert e.value.status_code == 404
+    # 2. The writer can, and it is gone.
+    assert delete_my_review(out["id"], writer, db) == {"success": True}
+    assert db.query(Review).filter(Review.id == out["id"]).count() == 0
