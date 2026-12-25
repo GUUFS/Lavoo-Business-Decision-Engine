@@ -348,6 +348,25 @@ def get_unread_count(
         raise HTTPException(status_code=500, detail=f"Error fetching unread count: {str(e)}")
 
 
+@router.delete("/reviews/{review_id}")
+def delete_my_review(
+    review_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Delete your own review (prototype v37: "It will be removed from Lavoo.
+    You can write a new one any time."). Only the person who wrote it can."""
+    # 1. Only the writer's own review; anyone else's looks like it does not exist.
+    review = db.query(Review).filter(Review.id == review_id, Review.user_id == current_user.id).first()
+    if not review:
+        raise HTTPException(status_code=404, detail="Review not found")
+    # 2. Off the homepage first, then the review with its replies (cascade).
+    db.query(DisplayedReview).filter(DisplayedReview.review_id == review.id).delete()
+    db.delete(review)
+    db.commit()
+    return {"success": True}
+
+
 @router.get("/reviews/{review_id}")
 def get_review(
     review_id: int,

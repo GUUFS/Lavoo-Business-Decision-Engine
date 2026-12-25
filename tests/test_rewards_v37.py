@@ -281,7 +281,8 @@ def test_rewards_overview_separates_currencies_builds_strips_and_preserves_partn
     assert overview["level"]["level"] == 3
     assert overview["level"]["level_title"] == "Apprentice"
     assert len(overview["level"]["track"]) == 6
-    assert overview["level"]["track"][0]["level"] == 1
+    # Prototype v37: the cards start one level before yours (level 3 -> levels 2 to 7).
+    assert overview["level"]["track"][0]["level"] == 2
 
     # Paying strips
     paying_by_name = {i["name"]: i for i in overview["paying_invites"]}
@@ -411,3 +412,20 @@ def test_momentum_leaderboard_computes_real_scores_and_preserves_staff_badge(mon
     assert res["me"]["plan_tier"] == "pro"
     assert res["me"]["momentum"] == 20 + 6 + 1  # 200 chops (20) + 1 active day (6) + 1 reply (1) = 27
     assert res["above"]["name"] == "TimelessWealth"
+
+
+def test_level_cards_show_the_level_before_and_the_next_four():
+    """Prototype v37: six cards from the level before yours, and every level for "See all"."""
+    from api.services.rewards_service import _build_level_band
+    from api.routes.user.stats import LEVELS
+    # 1. Level 1: the window starts at level 1 (there is nothing before it).
+    assert [t["level"] for t in _build_level_band(0)["track"]] == [1, 2, 3, 4, 5, 6]
+    # 2. Level 3 (2,000 Chops): from level 2 to level 7.
+    band = _build_level_band(2_000)
+    assert [t["level"] for t in band["track"]] == [2, 3, 4, 5, 6, 7]
+    assert next(t for t in band["track"] if t["state"] == "now")["level"] == 3
+    # 3. The top level: the last six.
+    top = _build_level_band(LEVELS[-1]["min_chops"])
+    assert [t["level"] for t in top["track"]] == [l["level"] for l in LEVELS[-6:]]
+    # 4. Every level is there for the full list.
+    assert len(band["all_levels"]) == len(LEVELS) == 51
