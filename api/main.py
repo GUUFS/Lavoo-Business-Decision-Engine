@@ -1968,6 +1968,7 @@ def run_heavy_schema_migrations():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(100)",
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS tagged_user_ids JSON DEFAULT '[]'",
             "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS visibility VARCHAR(30) DEFAULT 'public'",
+            "ALTER TABLE community_discussions ADD COLUMN IF NOT EXISTS cooked_milestone_awarded BOOLEAN DEFAULT FALSE",
             "ALTER TABLE discussion_replies ADD COLUMN IF NOT EXISTS tagged_user_ids JSON DEFAULT '[]'",
             "ALTER TABLE payout_accounts ADD COLUMN IF NOT EXISTS flutterwave_subaccount_id VARCHAR(255)",
             "ALTER TABLE payout_accounts ADD COLUMN IF NOT EXISTS subaccount_status VARCHAR(50)",

@@ -139,6 +139,7 @@ LAVOO_PROTECTED_TERMS: Tuple[str, ...] = (
     "build room",
     "decision engine",
     "reflection",
+    "builder bonus",
 )
 
 LAVOO_TERM_PATTERNS: Dict[str, str] = {
@@ -147,6 +148,7 @@ LAVOO_TERM_PATTERNS: Dict[str, str] = {
     "mission": r"\bmissions?\b",
     "missions": r"\bmissions?\b",
     "reflection": r"\breflections?\b",
+    "builder bonus": r"\bbuilder bonus\b",
 }
 
 CONTEXT_STOPWORDS = frozenset({
@@ -490,6 +492,9 @@ def check_angle(
     if test and count_words(test) > 28:
         problems.append('"test" is too long. Use 25 words at most.')
 
+    if not re.search(r'[.!?]["”\'\)\]]*$', angle.strip()):
+        problems.append('Finish the final sentence cleanly with ending punctuation (. ? !) so nothing ends mid-thought.')
+
     first_sent = (split_sentences(angle) or [""])[0]
     if len(first_sent) > 105:
         problems.append("Make the first sentence shorter than 90 characters so it previews cleanly.")
@@ -570,6 +575,9 @@ def check_followup(
     max_w = 155 if reply_type in ("how_to", "new_question") else 108
     if n_words < 10 or n_words > max_w:
         problems.append(f'"answer" has {n_words} words. Use 2 to 5 short sentences under {max_w} words.')
+
+    if not re.search(r'[.!?]["”\'\)\]]*$', answer.strip()):
+        problems.append('Finish the final sentence cleanly with ending punctuation (. ? !) so your answer is complete.')
 
     if original_angle and not original_angle.startswith("None"):
         if first_n_words_norm(original_angle, 6) == first_n_words_norm(answer, 6):

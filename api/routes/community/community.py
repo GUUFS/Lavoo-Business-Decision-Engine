@@ -29,6 +29,7 @@ from database.pg_models import (
     VooAngleLog,
     VooFollowupLog,
     VooCallLog,
+    ChopsAward,
 )
 from api.routes.auth.login import get_current_user
 from api.routes.dependencies import admin_required, get_current_user_optional
@@ -714,7 +715,7 @@ def _generate_voo_angle_reply(
             user_prompt=user_prompt,
             mode="angle",
             temperature=0.6 if attempt_idx == 1 else 0.4,
-            max_tokens=1500,
+            max_tokens=1800,
             use_web_search=web_search_override,
             primary_provider=provider_override,
         )
@@ -906,7 +907,7 @@ def _generate_voo_followup_reply(
             user_prompt=user_prompt,
             mode="followup",
             temperature=0.5 if attempt_idx == 1 else 0.35,
-            max_tokens=900,
+            max_tokens=1200,
             primary_provider=provider_override,
         )
         if not raw_content:
@@ -1798,8 +1799,8 @@ def _process_voo_followup_sync(discussion_id: int, trigger_reply_id: int, replie
         if not is_distress_reply and allowed_per_thread == 0:
             logger.info(f"[voo-followup] Starter user {replier_user_id} hit follow-up gate; posting upgrade teaser.")
             upgrade_msg = (
-                f"@{replier_handle} Your 3-day Premium trial has ended. "
-                f"Upgrade to Lavoo Pro or Premium to keep asking Voo follow-ups across The Build Room."
+                f"@{replier_handle} Your 3-day free trial for Voo follow-ups has wrapped up. "
+                f"You can keep posting and sharing with builders here anytime, or switch to Pro or Premium whenever you would like ongoing Voo follow-ups."
             )
             teaser_reply = DiscussionReply(
                 discussion_id=discussion_id,
@@ -3981,7 +3982,69 @@ async def get_discussions(
             except Exception as interleave_err:
                 logger.warning(f"Feed interleaving error: {interleave_err}")
 
+        matching_members: List[Dict[str, Any]] = []
+        if search_q_lower and len(search_q_lower) >= 2 and offset == 0 and not use_saved_only:
+            try:
+                from api.routes.user.stats import _resolve_level
+                search_like_u = f"%{search_q_lower}%"
+                matched_users = (
+                    db.query(User)
+                    .filter(
+                        *non_bot_active_user_filters(),
+                        or_(
+                            func.lower(func.coalesce(User.name, "")).like(search_like_u),
+                            func.lower(func.coalesce(User.username, "")).like(search_like_u),
+                        ),
+                    )
+                    .order_by(User.total_chops.desc().nullslast(), User.id.asc())
+                    .limit(8)
+                    .all()
+                )
+                if matched_users:
+                    mu_ids = [u.id for u in matched_users]
+                    post_stats: Dict[int, Dict[str, Any]] = {}
+                    post_rows = (
+                        db.query(
+                            CommunityDiscussion.id,
+                            CommunityDiscussion.user_id,
+                            CommunityDiscussion.title,
+                        )
+                        .filter(
+                            CommunityDiscussion.user_id.in_(mu_ids),
+                            or_(
+                                CommunityDiscussion.visibility.is_(None),
+                                CommunityDiscussion.visibility != "tagged_only",
+                            ),
+                        )
+                        .order_by(CommunityDiscussion.created_at.desc())
+                        .all()
+                    )
+                    for p_id, uid, p_title in post_rows:
+                        entry = post_stats.setdefault(uid, {"count": 0, "latest_id": None, "latest_title": None})
+                        entry["count"] += 1
+                        if entry["latest_id"] is None:
+                            entry["latest_id"] = p_id
+                            entry["latest_title"] = p_title
+                    for u in matched_users:
+                        pinfo = post_stats.get(u.id, {})
+                        lvl_info = _resolve_level(int(getattr(u, "total_chops", 0) or 0))
+                        matching_members.append({
+                            "id": u.id,
+                            "name": (u.name or u.username or "Member").strip(),
+                            "username": getattr(u, "username", "") or "",
+                            "avatar_url": getattr(u, "avatar_url", None),
+                            "company_name": getattr(u, "company_name", "") or "",
+                            "level_title": lvl_info.get("level_title", "Builder"),
+                            "post_count": pinfo.get("count", 0),
+                            "latest_post_id": pinfo.get("latest_id"),
+                            "latest_post_slug": _slugify(pinfo["latest_title"]) if pinfo.get("latest_title") else None,
+                        })
+            except Exception as mem_err:
+                logger.warning(f"[community] matching_members search error: {mem_err}")
+
         response: Dict[str, Any] = {"success": True, "data": result}
+        if matching_members:
+            response["matching_members"] = matching_members
         if total_matching is not None:
             response["total"] = total_matching
         await set_cached(cache_key, response, ttl_seconds=60)
@@ -5080,10 +5143,72 @@ async def like_discussion(
 
     db.add(DiscussionLike(user_id=current_user.id, discussion_id=discussion_id))
     d.like_count = (d.like_count or 0) + 1
+    db.flush()
+
+    # One-time milestone: award +5 Chops once a post reaches at least 5 peer "cooked" reactions.
+    cooked_chops_awarded = 0
+    cooked_milestone_author_id: Optional[int] = None
+    if d.user_id and (d.like_count or 0) >= 5 and not getattr(d, "cooked_milestone_awarded", False):
+        peer_cook_count = (
+            db.query(func.count(DiscussionLike.id))
+            .filter(
+                DiscussionLike.discussion_id == discussion_id,
+                DiscussionLike.user_id != d.user_id,
+            )
+            .scalar()
+            or 0
+        )
+        if peer_cook_count >= 5:
+            milestone_updated = (
+                db.query(CommunityDiscussion)
+                .filter(
+                    CommunityDiscussion.id == discussion_id,
+                    or_(
+                        CommunityDiscussion.cooked_milestone_awarded == False,
+                        CommunityDiscussion.cooked_milestone_awarded.is_(None),
+                    ),
+                )
+                .update({"cooked_milestone_awarded": True}, synchronize_session=False)
+            )
+            if milestone_updated == 1:
+                d.cooked_milestone_awarded = True
+                post_author = db.query(User).filter_by(id=d.user_id).first()
+                if post_author:
+                    post_author.total_chops = (post_author.total_chops or 0) + 5
+                    cooked_chops_awarded = 5
+                    cooked_milestone_author_id = post_author.id
+                    try:
+                        with db.begin_nested():
+                            db.add(
+                                ChopsAward(
+                                    user_id=post_author.id,
+                                    amount=5,
+                                    reason="cooked_milestone",
+                                    note=f"5 cooked on '{(d.title or '')[:50]}'",
+                                )
+                            )
+                            db.flush()
+                    except Exception as ca_err:
+                        logger.warning(f"[cooked-milestone] ChopsAward log skipped: {ca_err}")
+
     db.commit()
     await delete_cached("community:discussions:*")
     await delete_cached(f"community:public_post:{discussion_id}")
     await _invalidate_respect_cache()
+
+    if cooked_milestone_author_id:
+        try:
+            _notify_community(
+                db,
+                cooked_milestone_author_id,
+                "chops_received",
+                "Respected + 5 Chops / 5 cooked",
+                f"Your post '{(d.title or '')[:60]}' reached 5 cooked reactions.",
+                f"/l/thebuildroom/posts/{discussion_id}",
+            )
+        except Exception as notif_err:
+            logger.warning(f"[cooked-milestone] Notification creation failed: {notif_err}")
+        _log_activity(db, cooked_milestone_author_id, "cooked_milestone", discussion_id, "discussion", d.title)
 
     # Notify post owner (skip when liking own post)
     try:
@@ -5111,7 +5236,13 @@ async def like_discussion(
         {"id": r[0], "name": r[1] or "Member", "username": r[2] or ""}
         for r in recent_likes_rows
     ]
-    return {"success": True, "liked": True, "like_count": d.like_count, "recent_likers": recent_likers}
+    return {
+        "success": True,
+        "liked": True,
+        "like_count": d.like_count,
+        "recent_likers": recent_likers,
+        "cooked_chops_awarded": cooked_chops_awarded,
+    }
 
 
 @router.post("/discussions/{discussion_id}/gift_chops")
@@ -5384,8 +5515,8 @@ async def resolve_discussion(
 ):
     """
     Marks a question discussion as resolved.
-    Awards +20 Chops to the author for their decision note,
-    and +20 Chops to the author of the chosen reply (Voo earns 0).
+    Preserves decision note & chosen reply highlight without awarding Chops
+    (Chops for value come from community `cooked` milestones and gifts).
     Resolving does NOT lock the thread; members and Voo can continue replying.
     """
     d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
@@ -5398,10 +5529,9 @@ async def resolve_discussion(
     d.is_resolved = True
     d.voo_status = "completed"
 
-    author_chops_awarded = 20
+    author_chops_awarded = 0
     if body and body.decision_note:
         d.decision_note = body.decision_note.strip()
-    current_user.total_chops = (current_user.total_chops or 0) + author_chops_awarded
 
     chosen_reply_awarded = 0
     if body and body.chosen_reply_id:
@@ -5412,13 +5542,11 @@ async def resolve_discussion(
             if chosen_rep.user_id != voo_user.id:
                 rep_author = db.query(User).filter_by(id=chosen_rep.user_id).first()
                 if rep_author:
-                    rep_author.total_chops = (rep_author.total_chops or 0) + 20
-                    chosen_reply_awarded = 20
                     try:
                         _notify_community(
-                            db, rep_author.id, "chops_received", "You earned 20 Chops!",
-                            f"Your reply on '{d.title[:40]}' was marked as the chosen solution.",
-                            f"/dashboard/community?discussionId={discussion_id}"
+                            db, rep_author.id, "community_resolved", "Chosen solution",
+                            f"Your reply on '{d.title[:40]}' was marked as the helpful answer.",
+                            f"/l/thebuildroom/posts/{discussion_id}"
                         )
                     except Exception as ne:
                         logger.warning(f"[resolve] Notification failed: {ne}")
@@ -5504,17 +5632,44 @@ async def delete_reply(
     r = db.query(DiscussionReply).filter_by(id=reply_id, discussion_id=discussion_id).first()
     if not r:
         raise HTTPException(status_code=404, detail="Reply not found")
-    if r.user_id != current_user.id:
+    is_mod = bool(
+        getattr(current_user, "is_admin", False)
+        or getattr(current_user, "is_staff", False)
+        or (getattr(current_user, "role", "") or "").lower() in ("admin", "moderator")
+    )
+    if r.user_id != current_user.id and not is_mod:
         raise HTTPException(status_code=403, detail="You can only delete your own replies")
+
     d = db.query(CommunityDiscussion).filter_by(id=discussion_id).first()
-    if d and (d.reply_count or 0) > 0:
-        d.reply_count = d.reply_count - 1
+    all_replies = db.query(DiscussionReply.id, DiscussionReply.parent_reply_id).filter_by(discussion_id=discussion_id).all()
+    children_map: Dict[Optional[int], List[int]] = {}
+    for rid, pid in all_replies:
+        children_map.setdefault(pid, []).append(rid)
+    to_remove = set()
+    stack = [reply_id]
+    while stack:
+        cur = stack.pop()
+        if cur not in to_remove:
+            to_remove.add(cur)
+            stack.extend(children_map.get(cur, []))
+
+    removed_count = len(to_remove)
+    if d:
+        if d.voo_reply_id in to_remove:
+            d.voo_reply_id = None
+            if d.voo_status == "completed":
+                d.voo_status = "skipped"
+        if d.chosen_reply_id in to_remove:
+            d.chosen_reply_id = None
+        if (d.reply_count or 0) > 0:
+            d.reply_count = max(0, (d.reply_count or 0) - removed_count)
+
     db.delete(r)
     db.commit()
     await delete_cached(f"community:public_post:{discussion_id}")
     await delete_cached("community:discussions:*")
     await _invalidate_respect_cache()
-    return {"success": True}
+    return {"success": True, "deleted_count": removed_count}
 
 
 # ─── Events ──────────────────────────────────────────────────────────────────
