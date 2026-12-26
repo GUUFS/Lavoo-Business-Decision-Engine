@@ -2336,6 +2336,7 @@ class CommunityDiscussion(Base):
     voo_scheduled_for = Column(DateTime(timezone=True), nullable=True)
     voo_reply_id = Column(Integer, ForeignKey("discussion_replies.id", ondelete="SET NULL", use_alter=True, name="fk_community_discussions_voo_reply_id"), nullable=True)
     is_resolved = Column(Boolean, default=False, server_default="false")
+    cooked_milestone_awarded = Column(Boolean, default=False, server_default="false")
     # Set by an admin: the post is off-topic for Lavoo, so Google never
     # indexes it (api/services/buildroom_seo.py). Members still see it.
     # Deferred and with only a database default: never read or written unless

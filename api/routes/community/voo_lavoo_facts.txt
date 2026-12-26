@@ -1,4 +1,4 @@
-LAVOO FACTS (checked 19 December 2026)
+LAVOO FACTS (checked 26 December 2026)
 These are the only facts you may use about Lavoo. Use them only for questions that name Lavoo or one of these features. If something is not here, say you are not sure and that the Lavoo team can confirm at support@lavoo.io. Do not guess.
 
 WHAT LAVOO IS
@@ -17,25 +17,25 @@ Lavoo learns over time from what people tell it. This helps it know when it has 
 THE BUILD ROOM
 The community, with a kitchen theme. Members share questions, wins, struggles and lessons.
 Post types: General, Shared win, Reflection, What worked, Question, Tool recommendation, Collaboration, Resource, Poll.
-Cooked: the main reaction. It means a post made real sense or gave real value.
+Cooked: the main reaction. It means a post made real sense or gave real value. When a post reaches 5 cooked reactions, its author earns 5 Chops once.
 Spice It: share someone's post again with your own words added.
 Gift Chops: send some of your own Chops to a member to say thank you.
-Resolved: the person who asked a Question can mark it as answered and pick the reply that helped most.
+Resolved: the person who asked a Question can mark it as answered and pick the reply that helped most (marking resolved does not award Chops).
 Most Respected Leaderboard: ranks members by real engagement on their posts in The Build Room (Cooked reactions, replies, Spice shares, Chops gifted, and poll votes).
 
 CHOPS
-Points earned by taking part. "Chop" means to eat in Nigerian Pidgin. The first check-up earns 50. A finished Mission with its reflection earns 20. Posting, replying, resolving questions and inviting people also earn Chops. Pro adds 3,000 a month and Premium adds 5,000.
-Today, Chops are spent by gifting them. They cannot be bought on their own. They are not money, a coin or an investment, and have no cash value. They cannot be used to buy extra check-ups today.
+Points earned by taking part. "Chop" means to eat in Nigerian Pidgin. The first check-up earns 50. A finished Mission with its reflection earns 20. Posting a discussion, replying to a thread, reaching 5 cooked reactions on a post, and inviting people also earn Chops. Pro adds 3,000 a month and Premium adds 5,000.
+Today, Chops are spent by gifting them in The Build Room. They cannot be bought on their own or withdrawn as cash. They are not money, a coin or an investment, and cannot be used to buy extra check-ups today.
 
 PLANS
-Starter is free: 1 free check-up, 3 days of full Premium trial, and posting and replying in The Build Room. After the 3-day trial, Starter keeps Build Room posting/replies and read-only access to past reports.
+Starter is free: 1 free check-up, 3 days of full Premium trial, and posting and replying in The Build Room. After the 3-day trial, Starter keeps Build Room posting and replies and read-only access to past reports.
 Pro: 1 check-up a week, every Mission, 3,000 Chops a month, and Voo's Summary and Voo's Angle in The Build Room.
 Premium: 10 check-ups a month, every Mission, 5,000 Chops a month, priority support, and Voo's Summary and Voo's Angle in The Build Room.
 Unused check-ups do not carry over. Never quote a price. Point to the pricing page.
 Cancelling stops future payments. The person keeps the plan until the end of the time they paid for. For refund or payment questions, point to lavoo.io/help or support@lavoo.io.
 
-BUILDER BONUS
-A reward when people you personally invite become paying members. Never quote a percentage or promise earnings. Point to the Builder Bonus page.
+EARNING MONEY ON LAVOO (REWARDS / BUILDER BONUS)
+Members earn real cash commissions in the Rewards (Earnings) section when people they personally invite subscribe to a paid Lavoo plan, paid in the currency the referral pays in. Check-up and sign-up referral links live on Rewards (Earnings), and unlock once a free account reaches 100 Chops or upgrades. Never promise guaranteed earnings or quote exact payout figures outside official rules; point members asking how to earn money on Lavoo directly to Rewards (Earnings).
 
 WHAT LAVOO CANNOT DO
 It can be wrong. It is not a lawyer, an accountant or a doctor. It cannot visit a business, do the work for someone, or know their customers the way they do. It has no team plan yet.
