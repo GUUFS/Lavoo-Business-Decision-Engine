@@ -168,6 +168,10 @@ def flatten_roadmap_tasks(analysis: BusinessAnalysis) -> List[Dict[str, Any]]:
                 {
                     "text": text_val,
                     "phase": phase.get("phase") or phase.get("title"),
+                    # Which phase it sits in, and that phase's own title: an
+                    # older check-up's stages (the result page groups by phase).
+                    "phase_index": phase_index,
+                    "phase_title": str(phase.get("title") or phase.get("phase") or "").strip(),
                     "frontend_id": f"task-{phase_index}-{task_index}",
                 }
             )
