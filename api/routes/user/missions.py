@@ -225,8 +225,22 @@ def _plan_summary(analysis, user_progress: dict) -> dict:
         'stages': [
             {'title': (p.get('title') or '').strip(), 'missions': [i for i in (p.get('missions') or []) if isinstance(i, int)]}
             for p in (checkup.get('plans') or []) if isinstance(p, dict)
-        ] or None,
+        ] or _older_stages(analysis),
     }
+
+
+def _older_stages(analysis) -> Optional[List[dict]]:
+    """An older check-up's stages: one per roadmap phase, as the result page
+    shows them, so Progress counts the plan's real Missions (not a 3/2/2
+    split of seven). None when there is no roadmap."""
+    stages: List[dict] = []
+    # Each flattened task is the next Mission index; tasks of one phase are one stage.
+    for index, task in enumerate(_flatten_roadmap_tasks(analysis)):
+        if not stages or stages[-1]['_phase'] != task.get('phase_index'):
+            stages.append({'_phase': task.get('phase_index'), 'title': task.get('phase_title') or f"Stage {len(stages) + 1}", 'missions': []})
+        stages[-1]['missions'].append(index)
+    # Drop the helper key before sending.
+    return [{'title': s['title'], 'missions': s['missions']} for s in stages] or None
 
 
 def _last_moved_at(user_progress: dict) -> Optional[str]:
