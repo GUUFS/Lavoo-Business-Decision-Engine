@@ -8,14 +8,19 @@ Any authenticated user may like or comment.
 Published Signals are publicly readable without authentication.
 
 Chop rewards:
-  - Like a Signal    →  +2 chops (reversed on unlike)
+  - Cook a Signal    →  0 chops (respect / usefulness indicator only)
   - Comment on Signal →  +5 chops (reversed on comment deletion)
 """
 
+import asyncio
 import base64
 import binascii
+import hashlib
+import html
 import os
+from pathlib import Path
 import re
+import tempfile
 import unicodedata
 import logging
 from datetime import datetime, timedelta, timezone
@@ -56,8 +61,19 @@ router = APIRouter(prefix="/signals", tags=["signals"])
 # Constants
 # ---------------------------------------------------------------------------
 
-LIKE_CHOPS    = 2
+LIKE_CHOPS    = 0
 COMMENT_CHOPS = 5
+
+SIGNAL_TTS_VOICE = os.getenv("SIGNAL_TTS_VOICE", "en-US-AndrewMultilingualNeural")
+ALLOWED_SIGNAL_TTS_VOICES = {
+    "en-US-AndrewMultilingualNeural",
+    "en-US-EmmaMultilingualNeural",
+    "en-US-BrianMultilingualNeural",
+    "en-GB-RyanNeural",
+    "en-US-AriaNeural",
+}
+_SIGNAL_AUDIO_CACHE_DIR = Path(tempfile.gettempdir()) / "lavoo_signal_audio"
+_SIGNAL_AUDIO_LOCKS: dict[str, asyncio.Lock] = {}
 
 VALID_STATUSES = {"draft", "published", "archived"}
 VALID_STAGES = {"Idea", "Writing", "Review", "Scheduled", "Published"}
@@ -130,11 +146,65 @@ def _crisp_daily_line(signal: Signal) -> str:
     candidate = str(meta.get("key_line") or meta.get("decision") or signal.excerpt or signal.title or "").strip()
     if not candidate:
         return signal.title or "Today's Signal"
-    # Take first clean sentence so the display hero stays punchy and calm
+    # Take first clean sentence so the desktop hero stays crisp (~2 lines, matching v37)
     first_sentence = re.split(r"(?<=[.!?])\s+", candidate)[0].strip()
-    if len(first_sentence) > 115:
-        first_sentence = first_sentence[:112].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
+    if len(first_sentence) > 85:
+        first_sentence = first_sentence[:82].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
     return first_sentence
+
+
+def build_signal_speech_text(signal: Signal) -> str:
+    """Convert a Signal briefing's HTML/Markdown body into natural narration text for neural TTS."""
+    parts: list[str] = []
+    title = (signal.title or "").strip()
+    if title:
+        parts.append(title.rstrip(".") + ".")
+
+    excerpt = (signal.excerpt or "").strip()
+    if excerpt and excerpt.lower() != title.lower():
+        parts.append(excerpt.rstrip(".") + ".")
+
+    meta = signal.editorial_meta if isinstance(signal.editorial_meta, dict) else {}
+    decision = str(meta.get("decision") or "").strip()
+    if decision and decision.lower() not in (title.lower(), excerpt.lower()):
+        parts.append(decision.rstrip(".") + ".")
+
+    raw_body = str(signal.content or "")
+    # Remove Signal embed directives and code blocks that shouldn't be spoken verbatim
+    cleaned = re.sub(r"::signal\{[^}]+\}", " ", raw_body)
+    cleaned = re.sub(r"```[\s\S]*?```", " ", cleaned)
+    # Turn block boundaries / headings into calm spoken sentence breaks
+    cleaned = re.sub(r"</(?:h[1-6]|p|li|blockquote|div|tr)>|<br\s*/?>", ". ", cleaned, flags=re.I)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = html.unescape(cleaned)
+    # Strip markdown links [label](url) -> label, then drop bare URLs so voices never spell domains
+    cleaned = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1", cleaned)
+    cleaned = re.sub(r"https?://\S+", " ", cleaned)
+    cleaned = re.sub(r"^[#>*\-\s]+", "", cleaned, flags=re.M)
+    cleaned = re.sub(r"[`*_~]+", "", cleaned)
+    cleaned = re.sub(r"\.\s*\.+", ".", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if cleaned:
+        parts.append(cleaned)
+
+    script = " ".join(parts).strip()
+    if len(script) > 14000:
+        script = script[:13950].rsplit(" ", 1)[0].rstrip(" ,;:-") + "."
+    return script
+
+
+async def _synthesize_edge_tts_mp3(script: str, voice: str) -> bytes:
+    """Synthesize MP3 audio bytes via Microsoft Edge Neural TTS (`edge-tts`)."""
+    import edge_tts
+
+    communicate = edge_tts.Communicate(script, voice=voice)
+    buf = bytearray()
+    async for chunk in communicate.stream():
+        if isinstance(chunk, dict) and chunk.get("type") == "audio" and chunk.get("data"):
+            buf.extend(chunk["data"])
+    if not buf:
+        raise RuntimeError("Edge TTS returned empty audio stream.")
+    return bytes(buf)
 
 
 def _crisp_daily_why(signal: Signal, daily_line: str) -> str:
@@ -377,6 +447,14 @@ def _cover_link(signal: Signal) -> Optional[str]:
     return f"{PUBLIC_API_URL}/api/signals/{signal.id}/cover?v={version}"
 
 
+def _audio_link(signal: Signal) -> Optional[str]:
+    """Public MP3 narration endpoint for published Signal posts."""
+    if signal.status != "published":
+        return None
+    version = int(signal.updated_at.timestamp()) if signal.updated_at else 0
+    return f"{PUBLIC_API_URL}/api/signals/{signal.id}/audio?v={version}"
+
+
 def _get_or_create_reader_state(db: Session, user_id: int) -> SignalReaderState:
     """Fetch or create a reader's Signal progress/moves row."""
     state = db.query(SignalReaderState).filter(SignalReaderState.user_id == user_id).first()
@@ -507,6 +585,7 @@ def _format_signal(
         "content":         signal.content,
         "cover_image_url": (_cover_link(signal) or signal.cover_image_url) if public else signal.cover_image_url,
         "cover_image_data": None if public else signal.cover_image_data,
+        "audio_url":       _audio_link(signal) if public else None,
         "category":        signal.category,
         "problem_tag":     _infer_problem_tag(signal),
         "stage":           _signal_stage(signal),
@@ -1316,6 +1395,68 @@ def get_signal_cover(signal_id: int, db: Session = Depends(get_db)):
                     headers={"Cache-Control": "public, max-age=86400"})
 
 
+@router.get("/{signal_id}/audio")
+async def get_signal_audio(
+    signal_id: int,
+    voice: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Synthesize (or serve cached) neural TTS audio for a published Signal briefing."""
+    signal = db.query(Signal).filter(Signal.id == signal_id, Signal.status == "published").first()
+    if not signal:
+        raise HTTPException(status_code=404, detail="Signal not found.")
+
+    script = build_signal_speech_text(signal)
+    if not script:
+        raise HTTPException(status_code=404, detail="No readable content to narrate.")
+
+    chosen_voice = voice if voice in ALLOWED_SIGNAL_TTS_VOICES else SIGNAL_TTS_VOICE
+    cache_key = hashlib.sha256(f"{chosen_voice}:{script}".encode("utf-8")).hexdigest()[:16]
+    cache_dir = _SIGNAL_AUDIO_CACHE_DIR
+    cache_path = cache_dir / f"signal_{signal.id}_{cache_key}.mp3"
+
+    audio_bytes: Optional[bytes] = None
+    if cache_path.exists():
+        try:
+            audio_bytes = cache_path.read_bytes()
+        except OSError:
+            audio_bytes = None
+
+    if not audio_bytes:
+        lock_key = f"{signal.id}_{cache_key}"
+        lock = _SIGNAL_AUDIO_LOCKS.setdefault(lock_key, asyncio.Lock())
+        async with lock:
+            if cache_path.exists():
+                try:
+                    audio_bytes = cache_path.read_bytes()
+                except OSError:
+                    audio_bytes = None
+            if not audio_bytes:
+                try:
+                    audio_bytes = await _synthesize_edge_tts_mp3(script, chosen_voice)
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    tmp_path = cache_dir / f".tmp_{signal.id}_{cache_key}_{os.getpid()}.mp3"
+                    tmp_path.write_bytes(audio_bytes)
+                    tmp_path.replace(cache_path)
+                except ImportError as exc:
+                    logger.warning(f"edge-tts package unavailable for Signal audio {signal_id}: {exc}")
+                    raise HTTPException(status_code=503, detail="Natural voice narration is not installed.")
+                except Exception as exc:
+                    logger.warning(f"Signal audio synthesis failed for {signal_id}: {exc}")
+                    raise HTTPException(status_code=503, detail="Natural voice narration is temporarily unavailable.")
+
+    return Response(
+        content=audio_bytes,
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "ETag": f'"{cache_key}"',
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": f'inline; filename="signal-{signal.id}.mp3"',
+        },
+    )
+
+
 # ---------------------------------------------------------------------------
 # Authoring endpoints  (moderator / admin only)
 # ---------------------------------------------------------------------------
@@ -1520,14 +1661,10 @@ def toggle_like(
     db:           Session = Depends(get_db),
 ):
     """
-    Toggle the current user's like on a Signal post.
+    Toggle the current user's cooked reaction on a Signal post.
 
-    - First call  → creates a SignalLike, awards +2 chops to the user,
-                     increments signal.like_count.
-    - Second call → removes the SignalLike, deducts 2 chops,
-                     decrements signal.like_count.
-
-    Returns the new like state and the user's updated total_chops.
+    Cooking a Signal post awards 0 Chops (it marks usefulness / appreciation only);
+    previously stored Chops rewards on legacy rows are safely unwound on toggle off.
     """
     signal = db.query(Signal).filter(
         Signal.id     == signal_id,
@@ -1542,32 +1679,34 @@ def toggle_like(
     ).first()
 
     if existing_like:
-        # ── Unlike ────────────────────────────────────────────────────────────
-        chops_to_deduct = existing_like.chops_awarded
+        # ── Remove cook ───────────────────────────────────────────────────────
+        chops_to_deduct = existing_like.chops_awarded or 0
 
         db.delete(existing_like)
 
         signal.like_count              = max(0, (signal.like_count or 0) - 1)
         _keep_edit_date(signal)  # a counter changed, not the post
-        current_user.total_chops       = max(0, (current_user.total_chops or 0) - chops_to_deduct)
-        current_user.signal_like_chops = max(0, (current_user.signal_like_chops or 0) - chops_to_deduct)
+        if chops_to_deduct > 0:
+            current_user.total_chops       = max(0, (current_user.total_chops or 0) - chops_to_deduct)
+            current_user.signal_like_chops = max(0, (current_user.signal_like_chops or 0) - chops_to_deduct)
 
         db.commit()
 
         logger.info(
-            f"Signal unliked: signal={signal_id} user={current_user.id} "
+            f"Signal un-cooked: signal={signal_id} user={current_user.id} "
             f"chops_deducted={chops_to_deduct}"
         )
         return {
-            "status":       "success",
-            "liked":        False,
-            "like_count":   signal.like_count,
-            "total_chops":  current_user.total_chops,
-            "message":      "Like removed.",
+            "status":        "success",
+            "liked":         False,
+            "like_count":    signal.like_count,
+            "chops_awarded": 0,
+            "total_chops":   current_user.total_chops,
+            "message":       "Removed cook.",
         }
 
     else:
-        # ── Like ──────────────────────────────────────────────────────────────
+        # ── Cook ──────────────────────────────────────────────────────────────
         new_like = SignalLike(
             user_id       = current_user.id,
             signal_id     = signal_id,
@@ -1575,23 +1714,22 @@ def toggle_like(
         )
         db.add(new_like)
 
-        signal.like_count              = (signal.like_count or 0) + 1
+        signal.like_count = (signal.like_count or 0) + 1
         _keep_edit_date(signal)  # a counter changed, not the post
-        current_user.total_chops       = (current_user.total_chops or 0) + LIKE_CHOPS
-        current_user.signal_like_chops = (current_user.signal_like_chops or 0) + LIKE_CHOPS
 
         db.commit()
 
         logger.info(
-            f"Signal liked: signal={signal_id} user={current_user.id} "
+            f"Signal cooked: signal={signal_id} user={current_user.id} "
             f"chops_awarded={LIKE_CHOPS}"
         )
         return {
-            "status":       "success",
-            "liked":        True,
-            "like_count":   signal.like_count,
-            "total_chops":  current_user.total_chops,
-            "message":      f"Signal liked! +{LIKE_CHOPS} chops awarded.",
+            "status":        "success",
+            "liked":         True,
+            "like_count":    signal.like_count,
+            "chops_awarded": LIKE_CHOPS,
+            "total_chops":   current_user.total_chops,
+            "message":       "Marked as cooked.",
         }
 
 
