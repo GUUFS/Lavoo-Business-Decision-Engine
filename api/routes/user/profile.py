@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, File
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional, List
 import base64
+import binascii
 import re
 
 from api.routes.auth.login import get_current_user
@@ -375,3 +377,26 @@ def remove_avatar(
     current_user.avatar_url = None
     db.commit()
     return {"success": True, "message": "Avatar removed", "avatar_url": None}
+
+
+@router.get("/avatar/{user_id}")
+def get_user_avatar(user_id: int, db: Session = Depends(get_db)):
+    """Serve an uploaded user avatar as cacheable image bytes instead of base64 JSON blobs."""
+    row = db.query(User.avatar_url).filter(User.id == user_id).first()
+    raw = (row[0] or "").strip() if row else ""
+    if not raw:
+        raise HTTPException(status_code=404, detail="Avatar not found.")
+    if raw.startswith("http://") or raw.startswith("https://"):
+        return RedirectResponse(url=raw, status_code=307, headers={"Cache-Control": "public, max-age=3600"})
+    match = re.match(r"data:(image/[a-zA-Z0-9.+-]+);base64,(.*)", raw, re.S)
+    if not match:
+        raise HTTPException(status_code=404, detail="Avatar not found.")
+    try:
+        picture = base64.b64decode(match.group(2))
+    except (binascii.Error, ValueError):
+        raise HTTPException(status_code=404, detail="Avatar not found.")
+    return Response(
+        content=picture,
+        media_type=match.group(1),
+        headers={"Cache-Control": "public, max-age=86400"},
+    )

@@ -2273,6 +2273,8 @@ async def startup_event():
                     "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS lesson TEXT",
                     "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS cta VARCHAR(60)",
                     "ALTER TABLE build_room_weekly_insights ADD COLUMN IF NOT EXISTS based_on JSON",
+                    "ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS notification_prefs JSON",
+                    "CREATE INDEX IF NOT EXISTS idx_user_notifications_user_created ON user_notifications(user_id, created_at DESC, id DESC)",
                 ):
                     try:
                         _sync_db.execute(text(_ddl))

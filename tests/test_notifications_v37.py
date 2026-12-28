@@ -220,3 +220,57 @@ def test_fan_out_signal_notification_notifies_active_users_once(monkeypatch):
     assert len(bot_notifs) == 0
     check.close()
 
+
+def test_notification_compacts_data_uri_avatar_and_serves_cached_bytes():
+    import base64
+    from api.routes.notifications import _compact_avatar_url
+    from api.routes.user.profile import get_user_avatar
+
+    raw_bytes = b"\x89PNG\r\n\x1a\nfake-png"
+    b64 = base64.b64encode(raw_bytes).decode("ascii")
+    data_uri = f"data:image/png;base64,{b64}"
+
+    assert _compact_avatar_url(7, data_uri) == f"/api/profile/avatar/7?v={len(data_uri)}"
+    assert _compact_avatar_url(7, "https://lh3.googleusercontent.com/a/avatar") == "https://lh3.googleusercontent.com/a/avatar"
+    assert _compact_avatar_url(7, None) is None
+
+    db = _make_notif_db()
+    actor = User(
+        name="TimelessWealth",
+        email="tw@avatar.test",
+        password="x",
+        confirm_password="x",
+        avatar_url=data_uri,
+    )
+    recipient = User(
+        name="Kingsley",
+        email="k@avatar.test",
+        password="x",
+        confirm_password="x",
+    )
+    db.add_all([actor, recipient])
+    db.flush()
+    db.add(
+        UserNotification(
+            user_id=recipient.id,
+            type="community_spice",
+            title="TimelessWealth spiced your post",
+            message="Interesting share",
+            link="/l/thebuildroom/posts/99",
+        )
+    )
+    db.commit()
+
+    res = get_notifications(page=1, limit=25, unread_only=False, category=None, current_user=recipient, db=db)
+    assert len(res["notifications"]) == 1
+    avatar = res["notifications"][0]["meta"]["actor_avatar_url"]
+    assert avatar == f"/api/profile/avatar/{actor.id}?v={len(data_uri)}"
+    assert not avatar.startswith("data:")
+
+    img_resp = get_user_avatar(actor.id, db=db)
+    assert img_resp.status_code == 200
+    assert img_resp.media_type == "image/png"
+    assert img_resp.headers.get("cache-control") == "public, max-age=86400"
+    assert img_resp.body == raw_bytes
+
+

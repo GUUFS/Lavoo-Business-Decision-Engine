@@ -168,6 +168,16 @@ def _extract_meta(n: UserNotification) -> dict:
     }
 
 
+def _compact_avatar_url(user_id: Optional[int], raw_url: Optional[str]) -> Optional[str]:
+    """Avoid repeating multi-MB base64 avatars across notification lists."""
+    val = (raw_url or "").strip()
+    if not val:
+        return None
+    if val.startswith("data:image/"):
+        return f"/api/profile/avatar/{user_id}?v={len(val)}" if user_id else None
+    return val
+
+
 def format_notification_payload(
     n: UserNotification,
     actor_lookup: Optional[Dict[str, dict]] = None,
@@ -180,9 +190,9 @@ def format_notification_payload(
         if actor_lookup is not None:
             info = actor_lookup.get(actor_name.lower())
         elif db is not None:
-            u = db.query(User.name, User.avatar_url).filter(User.name.ilike(actor_name)).first()
+            u = db.query(User.id, User.name, User.avatar_url).filter(User.name.ilike(actor_name)).first()
             if u:
-                info = {"avatar_url": u.avatar_url}
+                info = {"avatar_url": _compact_avatar_url(u.id, u.avatar_url)}
         if info:
             meta["actor_avatar_url"] = info.get("avatar_url")
 
@@ -211,12 +221,12 @@ def _batch_actor_lookup(db: Session, rows: List[UserNotification]) -> Dict[str, 
         return {}
     from sqlalchemy import func
     matched = (
-        db.query(User.name, User.avatar_url)
+        db.query(User.id, User.name, User.avatar_url)
         .filter(func.lower(User.name).in_(list(actor_names)))
         .all()
     )
     return {
-        (u.name or "").strip().lower(): {"avatar_url": u.avatar_url}
+        (u.name or "").strip().lower(): {"avatar_url": _compact_avatar_url(u.id, u.avatar_url)}
         for u in matched
         if u.name
     }
@@ -225,10 +235,17 @@ def _batch_actor_lookup(db: Session, rows: List[UserNotification]) -> Dict[str, 
 def _pick_next_mission_step(db: Session, user_id: int) -> Optional[tuple]:
     """Return (step_number_1_based, step_text, analysis_id) for the active incomplete mission."""
     analyses = (
-        db.query(BusinessAnalysis)
+        db.query(
+            BusinessAnalysis.id,
+            BusinessAnalysis.strategic_priority,
+            BusinessAnalysis.business_goal,
+            BusinessAnalysis.action_plans,
+            BusinessAnalysis.execution_roadmap,
+            BusinessAnalysis.user_progress,
+        )
         .filter(BusinessAnalysis.user_id == user_id)
         .order_by(desc(BusinessAnalysis.created_at))
-        .limit(12)
+        .limit(6)
         .all()
     )
     seen_priorities = set()
@@ -290,7 +307,13 @@ def ensure_daily_teaching_notifications(db: Session, user_id: int) -> None:
 
         if sig_key not in existing_keys and prefs.get("signal", True):
             latest_signal = (
-                db.query(Signal)
+                db.query(
+                    Signal.id,
+                    Signal.slug,
+                    Signal.title,
+                    Signal.excerpt,
+                    Signal.editorial_meta,
+                )
                 .filter(Signal.status == "published")
                 .order_by(desc(Signal.is_pinned), Signal.published_at.desc().nullslast())
                 .first()
