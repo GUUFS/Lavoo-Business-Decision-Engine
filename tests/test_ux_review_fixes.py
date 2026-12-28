@@ -244,7 +244,10 @@ def test_later_feed_pages_do_not_repeat_the_cards(db):
              patch.object(community, "_get_cached_mission_reflections", return_value=[cards["reflection"]]), \
              patch.object(community, "get_cached", new=AsyncMock(return_value=None)), \
              patch.object(community, "set_cached", new=AsyncMock()):
-            items = asyncio.run(community.get_discussions(request, None, None, 5, offset, None, db))["data"]
+            # Named arguments: get_discussions has gained parameters (topic, q, saved_only) since.
+            items = asyncio.run(community.get_discussions(
+                request, country=None, channel_id=None, topic=None, limit=5, offset=offset,
+                current_user=None, db=db, q=None, saved_only=False))["data"]
         return {i["id"] for i in items if isinstance(i.get("id"), str)}
 
     # 2. The first page has both cards; the next page repeats neither.
