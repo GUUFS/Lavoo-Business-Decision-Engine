@@ -1004,6 +1004,12 @@ def _get_user_voo_tier(user: Optional[User], db: Optional[Session] = None) -> Di
     if not user:
         return {"tier": "none", "summary": False, "angle_per_day": 0, "followups_per_thread": 0, "is_paid": False}
 
+    # Staff previewing a plan (Settings > Preview a plan) get that plan's limits.
+    from api.routes.user.plan_preview import preview_rules_of
+    previewed = preview_rules_of(user)
+    if previewed:
+        return previewed
+
     if bool(getattr(user, "is_admin", False)) or bool(getattr(user, "is_staff", False)):
         return {"tier": "team", "summary": True, "angle_per_day": None, "followups_per_thread": None, "is_paid": True}
 
@@ -3930,14 +3936,18 @@ async def get_discussions(
             )
             result = result[offset:offset + limit]
         elif topic_filter is None and not search_q_lower and not use_saved_only:
+            # The insight and reflection cards go on the first page only, so a
+            # later page never repeats them (restored: the topic-filter rewrite
+            # had dropped this and every page carried every card again).
+            first_page = offset == 0
             # Fast cached mission roadmap reflections
-            cached_reflections = _get_cached_mission_reflections(db)
+            cached_reflections = _get_cached_mission_reflections(db) if first_page else []
             if cached_reflections:
                 result.extend(cached_reflections)
 
             # Interleave Geo-Weighted Builder Insights & Decision Engine Reflections into the discussion stream (4 Standard : 1 Insight : 4 Standard : 1 Reflection)
             try:
-                insight_cards = _get_geo_weighted_insights(db, geo_bucket)
+                insight_cards = _get_geo_weighted_insights(db, geo_bucket) if first_page else []
 
                 std_posts = [p for p in result if p.get("type") != "mission_reflection"]
                 ref_posts = sorted(

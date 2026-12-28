@@ -2357,6 +2357,9 @@ app.include_router(business_analyzer.router)  # internally prefix /api/business
 # The Seven-day builder badge (/api/user/week-badge), before the other /api/user routes.
 from api.routes.user import week_badge as user_week_badge
 app.include_router(user_week_badge.router)
+# Preview a plan, staff only (/api/user/plan-preview).
+from api.routes.user import plan_preview as user_plan_preview
+app.include_router(user_plan_preview.router)
 app.include_router(user_stats.router)  # internally prefix /api/user
 app.include_router(admin.router, prefix="/api") # prefix /api to match frontend /api/admin
 app.include_router(paypal.router) # endpoints start with /api/paypal
