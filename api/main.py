@@ -2354,6 +2354,9 @@ app.include_router(signup.router)  # Also register without prefix for /signup
 app.include_router(login.router)  # Also register without prefix for /login
 app.include_router(forgot_password.router)  # Also register without prefix for /auth/forgot-password
 app.include_router(business_analyzer.router)  # internally prefix /api/business
+# The Seven-day builder badge (/api/user/week-badge), before the other /api/user routes.
+from api.routes.user import week_badge as user_week_badge
+app.include_router(user_week_badge.router)
 app.include_router(user_stats.router)  # internally prefix /api/user
 app.include_router(admin.router, prefix="/api") # prefix /api to match frontend /api/admin
 app.include_router(paypal.router) # endpoints start with /api/paypal
