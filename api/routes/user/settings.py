@@ -5,14 +5,16 @@ Handles user preferences and settings management
 
 import logging
 import os
-from typing import Optional
+from typing import Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from database.pg_connections import get_db
 from database.pg_models import User, UserSettings, PushSubscription
 from api.routes.auth.login import get_current_user
+from api.services.notification_service import DEFAULT_NOTIFICATION_PREFS, NotificationService
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ class UserSettingsResponse(BaseModel):
     pushNotifications: bool
     analysisReminders: bool
     communityNotifications: bool
+    notificationPrefs: Dict[str, bool] = dict(DEFAULT_NOTIFICATION_PREFS)
 
     # Decision Engine Settings
     activeConstraintMode: bool
@@ -51,6 +54,7 @@ class UpdateSettingsRequest(BaseModel):
     pushNotifications: Optional[bool] = None
     analysisReminders: Optional[bool] = None
     communityNotifications: Optional[bool] = None
+    notificationPrefs: Optional[Dict[str, bool]] = None
 
     # Decision Engine Settings
     activeConstraintMode: Optional[bool] = None
@@ -87,6 +91,7 @@ def get_or_create_settings(db: Session, user_id: int) -> UserSettings:
             push_notifications=True,
             analysis_reminders=True,
             community_notifications=True,
+            notification_prefs=dict(DEFAULT_NOTIFICATION_PREFS),
             active_constraint_mode=True,
             pending_task_reminders=True,
             dark_mode=False,
@@ -101,6 +106,37 @@ def get_or_create_settings(db: Session, user_id: int) -> UserSettings:
         logger.info(f"Created default settings for user {user_id}")
 
     return settings
+
+
+def _apply_notification_pref_updates(settings: UserSettings, request: UpdateSettingsRequest) -> None:
+    """Keep granular v37 notificationPrefs and legacy settings booleans synchronized."""
+    prefs = NotificationService.get_user_prefs(settings)
+    changed = False
+
+    if request.analysisReminders is not None:
+        settings.analysis_reminders = request.analysisReminders
+        prefs["steps"] = bool(request.analysisReminders)
+        changed = True
+
+    if request.communityNotifications is not None:
+        settings.community_notifications = request.communityNotifications
+        for k in ("replies", "cooked", "voo"):
+            prefs[k] = bool(request.communityNotifications)
+        changed = True
+
+    if isinstance(request.notificationPrefs, dict):
+        for k in DEFAULT_NOTIFICATION_PREFS:
+            if k in request.notificationPrefs:
+                prefs[k] = bool(request.notificationPrefs[k])
+                changed = True
+        if "steps" in request.notificationPrefs:
+            settings.analysis_reminders = bool(prefs["steps"])
+        if any(k in request.notificationPrefs for k in ("replies", "cooked", "voo")):
+            settings.community_notifications = any(prefs[k] for k in ("replies", "cooked", "voo"))
+
+    if changed or settings.notification_prefs is None:
+        settings.notification_prefs = prefs
+        flag_modified(settings, "notification_prefs")
 
 
 # ===== API Endpoints =====
@@ -119,6 +155,7 @@ def get_settings(
             pushNotifications=settings.push_notifications,
             analysisReminders=settings.analysis_reminders,
             communityNotifications=settings.community_notifications,
+            notificationPrefs=NotificationService.get_user_prefs(settings),
             activeConstraintMode=settings.active_constraint_mode,
             pendingTaskReminders=settings.pending_task_reminders,
             darkMode=settings.dark_mode,
@@ -147,10 +184,7 @@ def update_settings(
             settings.email_notifications = request.emailNotifications
         if request.pushNotifications is not None:
             settings.push_notifications = request.pushNotifications
-        if request.analysisReminders is not None:
-            settings.analysis_reminders = request.analysisReminders
-        if request.communityNotifications is not None:
-            settings.community_notifications = request.communityNotifications
+        _apply_notification_pref_updates(settings, request)
         if request.activeConstraintMode is not None:
             settings.active_constraint_mode = request.activeConstraintMode
         if request.pendingTaskReminders is not None:
@@ -181,6 +215,7 @@ def update_settings(
                 pushNotifications=settings.push_notifications,
                 analysisReminders=settings.analysis_reminders,
                 communityNotifications=settings.community_notifications,
+                notificationPrefs=NotificationService.get_user_prefs(settings),
                 activeConstraintMode=settings.active_constraint_mode,
                 pendingTaskReminders=settings.pending_task_reminders,
                 darkMode=settings.dark_mode,
@@ -214,7 +249,8 @@ def get_notification_settings(
                 "emailNotifications": settings.email_notifications,
                 "pushNotifications": settings.push_notifications,
                 "analysisReminders": settings.analysis_reminders,
-                "communityNotifications": settings.community_notifications
+                "communityNotifications": settings.community_notifications,
+                "notificationPrefs": NotificationService.get_user_prefs(settings),
             }
         }
     except Exception as e:
@@ -236,10 +272,7 @@ def update_notification_settings(
             settings.email_notifications = request.emailNotifications
         if request.pushNotifications is not None:
             settings.push_notifications = request.pushNotifications
-        if request.analysisReminders is not None:
-            settings.analysis_reminders = request.analysisReminders
-        if request.communityNotifications is not None:
-            settings.community_notifications = request.communityNotifications
+        _apply_notification_pref_updates(settings, request)
 
         db.commit()
         db.refresh(settings)
@@ -250,7 +283,8 @@ def update_notification_settings(
                 "emailNotifications": settings.email_notifications,
                 "pushNotifications": settings.push_notifications,
                 "analysisReminders": settings.analysis_reminders,
-                "communityNotifications": settings.community_notifications
+                "communityNotifications": settings.community_notifications,
+                "notificationPrefs": NotificationService.get_user_prefs(settings),
             }
         }
     except Exception as e:
@@ -481,6 +515,8 @@ def reset_settings(
         settings.push_notifications = True
         settings.analysis_reminders = True
         settings.community_notifications = True
+        settings.notification_prefs = dict(DEFAULT_NOTIFICATION_PREFS)
+        flag_modified(settings, "notification_prefs")
         settings.active_constraint_mode = True
         settings.pending_task_reminders = True
         settings.dark_mode = False
@@ -501,6 +537,7 @@ def reset_settings(
                 pushNotifications=settings.push_notifications,
                 analysisReminders=settings.analysis_reminders,
                 communityNotifications=settings.community_notifications,
+                notificationPrefs=NotificationService.get_user_prefs(settings),
                 activeConstraintMode=settings.active_constraint_mode,
                 pendingTaskReminders=settings.pending_task_reminders,
                 darkMode=settings.dark_mode,

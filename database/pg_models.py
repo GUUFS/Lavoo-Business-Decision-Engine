@@ -728,6 +728,8 @@ class NotificationType(enum.Enum):
     SYSTEM_ALERT = "system_alert"
     LOGIN_STREAK_REWARD = "login_streak_reward"
     MISSION_OVERDUE = "mission_overdue"
+    DAILY_SIGNAL = "daily_signal"
+    MISSION_NEXT_STEP = "mission_next_step"
 
 class UserNotification(Base):
     """
@@ -2244,6 +2246,7 @@ class UserSettings(Base):
     push_notifications = Column(Boolean, default=True)
     analysis_reminders = Column(Boolean, default=True)
     community_notifications = Column(Boolean, default=True)
+    notification_prefs = Column(JSON, nullable=True)
 
     # Decision Engine Settings
     active_constraint_mode = Column(Boolean, default=True)
