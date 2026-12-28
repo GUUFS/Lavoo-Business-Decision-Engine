@@ -936,6 +936,31 @@ def get_flutterwave_settlements(
     return settlement_report(db, days=days, use_cache=not refresh)
 
 
+@router.post("/flutterwave-settlements/record")
+def record_flutterwave_payment(
+    body: dict,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Adds a payment Flutterwave settled, but our records lack, to our records
+    (subscriptions/flutterwave_settlements.record_missing_payment). Body:
+    {"tx_ref": "..."}. Checked with Flutterwave first; records the money only
+    (no plan, no chops). Ends that payment's "missing from our records" line.
+    """
+    # 1. Admins only, and a reference to look up.
+    verify_admin(current_user)
+    tx_ref = str((body or {}).get("tx_ref") or "").strip()
+    if not tx_ref:
+        raise HTTPException(status_code=400, detail="tx_ref is required")
+    # 2. Record it; anything that stops it comes back as a plain message.
+    from subscriptions.flutterwave_settlements import record_missing_payment
+    result = record_missing_payment(db, tx_ref)
+    if result["status"] not in ("recorded", "exists"):
+        raise HTTPException(status_code=400, detail=result["message"])
+    return result
+
+
 @router.get("/payout-health")
 def get_payout_system_health(
     current_user: User = Depends(get_current_user),
