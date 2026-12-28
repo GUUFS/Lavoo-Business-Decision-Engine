@@ -790,6 +790,7 @@ async def analyze_business_goal(
 @router.get("/analyses")
 async def get_user_analyses(
     limit: int = 10,
+    fresh: bool = False,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -813,7 +814,10 @@ async def get_user_analyses(
         # window — the actual cause of "sometimes only one analysis shows
         # under the search box" despite the user having several.
         cache_key = f"analyses:user:{user_id}:limit:{limit}"
-        cached = await get_cached(cache_key)
+        # fresh=true (the sidebar's Check-up tab) skips the cache: it must open
+        # the check-up run last, even one made a moment ago on another worker
+        # whose in-memory cache this one cannot clear.
+        cached = None if fresh else await get_cached(cache_key)
         if cached is not None:
             return cached
 

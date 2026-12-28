@@ -266,6 +266,7 @@ def _safe_recent_chops_events(db: Session, user_id: int, limit: int = 12) -> Lis
         "referrer": "Someone joined with your invite link",
         "plan": "Plan Chops allotment",
         "referral_subscription": "Referral subscribed to a plan",
+        "week_badge": "Seven-day builder badge",
     }
     events: List[Dict[str, Any]] = []
 
