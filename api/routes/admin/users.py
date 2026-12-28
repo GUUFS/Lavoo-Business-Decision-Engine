@@ -680,7 +680,14 @@ def _delete_user_completely(db: Session, user_id: int) -> dict:
             })
     _delete_all(Referral, or_(Referral.referrer_id == user_id, Referral.referred_user_id == user_id))
 
-    _delete_all(Subscriptions, Subscriptions.user_id == user_id)
+    # Payments are kept: they are the business's money records, and Flutterwave
+    # and Stripe still list them (deleting them showed up as "settled payments
+    # missing from our records" on the Revenue page). They are only detached
+    # from the account.
+    kept = db.query(Subscriptions).filter(Subscriptions.user_id == user_id).update(
+        {Subscriptions.user_id: None}, synchronize_session=False)
+    if kept:
+        summary["payments_kept"] = kept
     _delete_all(Payout, Payout.user_id == user_id)
     _delete_all(PayoutAccount, PayoutAccount.user_id == user_id)
     _delete_all(CommissionSummary, CommissionSummary.user_id == user_id)
