@@ -1590,6 +1590,11 @@ def run_heavy_schema_migrations():
             except Exception as e:
                 logger.warning(f"Failed to create user_notifications table: {e}")
 
+            try:
+                db.execute(text("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS notification_prefs JSON;"))
+            except Exception as e:
+                logger.warning(f"Failed to add notification_prefs to user_settings: {e}")
+
         except Exception as e:
             logger.warning(f"Batch migration warning: {e}")
 

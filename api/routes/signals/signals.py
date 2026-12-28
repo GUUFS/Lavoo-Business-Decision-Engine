@@ -26,7 +26,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy import desc, func, or_, cast, String
@@ -1461,11 +1461,68 @@ async def get_signal_audio(
 # Authoring endpoints  (moderator / admin only)
 # ---------------------------------------------------------------------------
 
+def _fan_out_signal_notification(signal_id: int) -> None:
+    """Notify active readers when a Signal briefing is published."""
+    from database.pg_connections import SessionLocal
+    from database.pg_models import NotificationHistory
+    from api.services.notification_service import NotificationService
+
+    db = SessionLocal()
+    try:
+        signal = db.query(Signal).filter(Signal.id == signal_id, Signal.status == "published").first()
+        if not signal:
+            return
+        daily_line = _crisp_daily_line(signal)
+        if not daily_line:
+            return
+
+        today_iso = datetime.now(timezone.utc).date().isoformat()
+        day_key = f"daily_signal:{today_iso}"
+        post_key = f"daily_signal_post:{signal.id}"
+
+        already_ids = {
+            r[0]
+            for r in db.query(NotificationHistory.user_id)
+            .filter(NotificationHistory.notification_type.in_([day_key, post_key]))
+            .all()
+        }
+
+        user_ids = [
+            r[0]
+            for r in db.query(User.id)
+            .filter(User.is_active == True, or_(User.is_bot == False, User.is_bot.is_(None)))
+            .all()
+            if r[0] not in already_ids
+        ]
+
+        for uid in user_ids:
+            created = NotificationService.create_notification(
+                db=db,
+                user_id=uid,
+                type="daily_signal",
+                title="Today’s signal",
+                message=daily_line,
+                link=f"/l/thesignal/{signal.id}/{signal.slug}",
+            )
+            if created is not None:
+                try:
+                    db.add(NotificationHistory(user_id=uid, notification_type=day_key))
+                    db.add(NotificationHistory(user_id=uid, notification_type=post_key))
+                    db.commit()
+                except Exception:
+                    db.rollback()
+    except Exception as exc:
+        logger.warning("[signals] fan-out notification error for signal=%s: %s", signal_id, exc)
+    finally:
+        db.close()
+
+
 @router.post("", status_code=201)
 def create_signal(
     payload:      SignalCreate,
     current_user: User    = Depends(get_current_user),
     db:           Session = Depends(get_db),
+    background_tasks: BackgroundTasks = None,
 ):
     """
     Create a new Signal post.
@@ -1517,6 +1574,9 @@ def create_signal(
     db.commit()
     db.refresh(signal)
 
+    if signal.status == "published" and background_tasks is not None:
+        background_tasks.add_task(_fan_out_signal_notification, signal.id)
+
     logger.info(f"Signal created: id={signal.id} slug='{signal.slug}' author={current_user.email}")
     return _format_signal(signal, current_user_id=current_user.id, db=db)
 
@@ -1527,6 +1587,7 @@ def update_signal(
     payload:      SignalUpdate,
     current_user: User    = Depends(get_current_user),
     db:           Session = Depends(get_db),
+    background_tasks: BackgroundTasks = None,
 ):
     """
     Update an existing Signal post.
@@ -1598,14 +1659,19 @@ def update_signal(
         # directly.
         _apply_capped_flag_change(signal, "is_pinned", payload.is_pinned, db, MAX_PINNED, noun="pinned", verb="pin", replace_id=None)
 
+    just_published = False
     if payload.status is not None:
         # Set published_at the first time a post goes live
         if payload.status == "published" and signal.status != "published":
             signal.published_at = datetime.now(timezone.utc)
+            just_published = True
         signal.status = payload.status
 
     db.commit()
     db.refresh(signal)
+
+    if just_published and background_tasks is not None:
+        background_tasks.add_task(_fan_out_signal_notification, signal.id)
 
     logger.info(f"Signal updated: id={signal.id} by user={current_user.email}")
     return _format_signal(signal, current_user_id=current_user.id, db=db)
