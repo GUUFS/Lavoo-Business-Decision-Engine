@@ -2414,6 +2414,9 @@ from api.routes.admin import team as admin_team_routes
 app.include_router(admin_team_routes.router, prefix="/api")  # /api/control/team (admin team, roles and access)
 from api.routes import public_checkup as public_checkup_routes
 app.include_router(public_checkup_routes.router)  # /api/public/checkup (ad checkup before signup, lavoo.io/checkup)
+# Shared check-up cards: the key for a link, and its public preview text.
+from api.routes.decision_engine import checkup_share as checkup_share_routes
+app.include_router(checkup_share_routes.router)  # /api/checkup-share, /api/public/checkup-share
 app.include_router(signals.router, prefix="/api")
 
 app.include_router(dashboard.router, prefix="/api")

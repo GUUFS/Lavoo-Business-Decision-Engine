@@ -1347,6 +1347,29 @@ class AdminActivity(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
+class CheckupShare(Base):
+    """A shared check-up card: what its link (lavoo.io/c/CODE/KEY) shows when
+    posted on WhatsApp, X, LinkedIn or Facebook (api/routes/decision_engine/
+    checkup_share.py).
+
+    Only what the card shows is kept, already made private on the server: the
+    one-line diagnosis with names, numbers, money, links and emails hidden;
+    the first move and first name only if the person chose to show them. The
+    short `key` is the link's; the text is never taken from the link itself,
+    so nobody can make a Lavoo card that says something else."""
+    __tablename__ = "checkup_shares"
+
+    id = Column(Integer, primary_key=True, index=True)
+    key = Column(String(16), unique=True, index=True, nullable=False)   # in the link
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    analysis_id = Column(Integer, ForeignKey("business_analyses.id", ondelete="CASCADE"), index=True, nullable=False)
+    quote = Column(Text, nullable=False)                                 # the diagnosis, private details hidden
+    move = Column(String(300), nullable=True)                            # "My first move", if shown
+    first_name = Column(String(60), nullable=True)                       # "NAME, via Lavoo", if shown
+    theme = Column(String(8), nullable=False, default="dark")            # dark | light
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class GuestCheckup(Base):
     """A checkup run from the ad landing page (lavoo.io/checkup) before the
     visitor has an account (decision_engine/guest_checkup.py).
