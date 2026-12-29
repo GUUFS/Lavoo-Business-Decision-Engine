@@ -57,9 +57,47 @@ def _split_task(text: str) -> Dict[str, str]:
         short, title = t.split(":", 1)
         if 1 <= len(short.split()) <= 6 and title.strip():
             return {"short": short.strip(), "title": title.strip()}
-    # 3. Otherwise the first few words are the short name.
-    words = t.split()
-    return {"short": " ".join(words[:4]).rstrip(",.;:"), "title": t}
+    # 3. Otherwise: the title is the task's first clause when the task is a
+    #    long sentence (the whole task stays as the Mission's step), and the
+    #    short name is its first few words, never ending on a small word.
+    title = _first_clause(t) if len(t) > 80 else t
+    return {"short": _short_name(title), "title": title}
+
+
+# Words a short name should not end on ("Open Carrd and", "Post the exact").
+_DANGLING = {"a", "an", "the", "and", "or", "to", "with", "for", "of", "in", "on", "at", "by", "from",
+             "your", "their", "its", "this", "that", "each", "every", "new", "exact", "one", "two", "three",
+             "after", "before", "into", "about", "same", "first", "last", "all", "any", "some"}
+
+
+def _first_clause(text: str) -> str:
+    """"Open Carrd and create a one-page site with a headline naming ..." ->
+    "Open Carrd and create a one-page site." Cut before the first ", " / " with "
+    / " that " / " so " / " using " that leaves at least four words."""
+    words = text.split()
+    # The earliest break that leaves at least four words before it.
+    cuts = []
+    for cut in (",", " with ", " that ", " so ", " using ", " by ", " which ", " where ", " — ", " - ", ";"):
+        at = text.find(cut)
+        while at > 0 and len(text[:at].split()) < 4:
+            at = text.find(cut, at + 1)
+        if at > 0:
+            cuts.append(at)
+    if cuts:
+        return text[:min(cuts)].rstrip(" ,.;:") + "."
+    # No natural break: the first twelve words.
+    return " ".join(words[:12]).rstrip(" ,.;:") + ("…" if len(words) > 12 else "")
+
+
+def _short_name(title: str) -> str:
+    """Two to four words for the Mission line and the panel heading."""
+    words = re.sub(r"[.…]+$", "", title).split()[:4]
+    # A short name stops before "and" (one action, not two).
+    if "and" in [w.lower() for w in words[1:]]:
+        words = words[:[w.lower() for w in words].index("and", 1)]
+    while len(words) > 2 and words[-1].lower().strip(",.;:") in _DANGLING:
+        words.pop()
+    return " ".join(words).rstrip(",.;:")
 
 
 def _stop_list(raw: Any) -> List[Dict[str, str]]:
@@ -139,7 +177,10 @@ def from_legacy(record: Dict[str, Any], tasks: List[Dict[str, Any]]) -> Optional
                 tools = [t for t in (map(_tool, raw if isinstance(raw, list) else [raw])) if t] if raw else []
                 bites.append({"t": _s(step), "how": "", "tools": tools[:2]})
         else:
-            bites = [{"t": names["title"], "how": "", "tools": []}]
+            # The whole task is the one step (its title may be only the first clause).
+            full = re.sub(r"^\s*(?:day|step|mission)\s*\d+\s*[:.\-–]\s*", "", _s(task.get("text", "")), flags=re.I)
+            step = full.split(":", 1)[1].strip() if ":" in full and names["title"] in full.split(":", 1)[1] else full
+            bites = [{"t": step if len(step) > len(names["title"]) else names["title"], "how": "", "tools": []}]
         why = plan.get("why_it_matters") if plan else None
         tools = [t for t in map(_tool, (plan or {}).get("tools") or []) if t][:4]
         missions.append({
