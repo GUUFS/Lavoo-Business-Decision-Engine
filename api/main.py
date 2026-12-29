@@ -2227,6 +2227,9 @@ async def startup_event():
                 _sync_db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS acquisition_source VARCHAR(32) NOT NULL DEFAULT 'normal_signup'"))
                 _sync_db.execute(text("ALTER TABLE pending_signups ADD COLUMN IF NOT EXISTS utm_source VARCHAR(100)"))
                 _sync_db.execute(text("ALTER TABLE pending_signups ADD COLUMN IF NOT EXISTS utm_campaign VARCHAR(150)"))
+                # The page an account was made on (register | checkup).
+                _sync_db.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS signup_page VARCHAR(16)"))
+                _sync_db.execute(text("ALTER TABLE pending_signups ADD COLUMN IF NOT EXISTS signup_page VARCHAR(16)"))
                 _sync_db.execute(text("""
                     CREATE TABLE IF NOT EXISTS acquisition_events (
                         id SERIAL PRIMARY KEY,

@@ -18,6 +18,19 @@ def signup_source(referral_code: str | None, utm_source: str | None) -> str:
     return "normal_signup"
 
 
+# The pages a sign-up form is on (see users.signup_page).
+SIGNUP_PAGES = {"register", "checkup"}
+
+
+def clean_signup_page(page: str | None) -> str | None:
+    """The page name when it is one we know, else None (never free text)."""
+    # Anything but text (a missing form field, a direct call) is no page.
+    if not isinstance(page, str):
+        return None
+    page = page.strip().lower()
+    return page if page in SIGNUP_PAGES else None
+
+
 def record_event(db: Session, *, event_id: str | None, event_name: str,
                  visitor_id: str | None = None, user_id: int | None = None,
                  campaign: str | None = None) -> bool:

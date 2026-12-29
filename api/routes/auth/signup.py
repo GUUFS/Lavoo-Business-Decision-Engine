@@ -19,7 +19,7 @@ from database.pg_connections import get_db
 
 # import the user models for PostgreSQL
 from database.pg_models import User, Referral, PendingSignup
-from api.services.acquisition import signup_source
+from api.services.acquisition import clean_signup_page, signup_source
 
 # import the email function
 from fastapi import BackgroundTasks
@@ -70,6 +70,8 @@ def signup(
     referral_code_typed: bool = Form(False),
     utm_source: str = Form(None),
     utm_campaign: str = Form(None),
+    # The page the form was on: register | checkup (anything else is dropped).
+    signup_page: str = Form(None),
     db: Session = Depends(get_db),
 ):
     """
@@ -124,6 +126,7 @@ def signup(
         pending.referrer_code = referrer_code_clean
         pending.utm_source = (utm_source or "")[:100] or None
         pending.utm_campaign = (utm_campaign or "")[:150] or None
+        pending.signup_page = clean_signup_page(signup_page)
         pending.verification_code = code
         pending.code_expires_at = expires_at
         pending.attempts = 0
@@ -137,6 +140,7 @@ def signup(
             referrer_code=referrer_code_clean,
             utm_source=(utm_source or "")[:100] or None,
             utm_campaign=(utm_campaign or "")[:150] or None,
+            signup_page=clean_signup_page(signup_page),
             verification_code=code,
             code_expires_at=expires_at,
         )
@@ -264,6 +268,7 @@ def verify_signup(
         ),
         utm_source=pending.utm_source,
         utm_campaign=pending.utm_campaign,
+        signup_page=pending.signup_page,
     )
 
     from subscriptions.beta_service import BetaService

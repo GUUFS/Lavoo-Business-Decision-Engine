@@ -29,7 +29,7 @@ from api.routes.auth.login import create_access_token, get_effective_role
 from api.routes.auth.signup import pwd_context, generate_referral_code
 from api.services.streak_service import update_login_streak
 from api.services.notification_service import NotificationService
-from api.services.acquisition import signup_source
+from api.services.acquisition import clean_signup_page, signup_source
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +68,7 @@ def google_login(
     ref: Optional[str] = Query(None),
     utm_source: Optional[str] = Query(None),
     utm_campaign: Optional[str] = Query(None),
+    signup_page: Optional[str] = Query(None),
 ):
     """
     Initiate Google OAuth flow.
@@ -99,6 +100,9 @@ def google_login(
         state_values["utm_source"] = utm_source[:100]
     if utm_campaign:
         state_values["utm_campaign"] = utm_campaign[:150]
+    # The page the Google button was on (register | checkup).
+    if clean_signup_page(signup_page):
+        state_values["signup_page"] = clean_signup_page(signup_page)
     if state_values:
         from urllib.parse import urlencode as _urlencode
         params["state"] = _urlencode(state_values)
@@ -144,6 +148,7 @@ async def google_callback(
         referral_code = (state_values.get("ref") or [None])[0]
         utm_source = (state_values.get("utm_source") or [None])[0]
         utm_campaign = (state_values.get("utm_campaign") or [None])[0]
+        signup_page = clean_signup_page((state_values.get("signup_page") or [None])[0])
         
         # Exchange authorization code for access token
         async with httpx.AsyncClient() as client:
@@ -250,6 +255,7 @@ async def google_callback(
                     ),
                     utm_source=(utm_source or "")[:100] or None,
                     utm_campaign=(utm_campaign or "")[:150] or None,
+                    signup_page=signup_page,
                 )
 
                 from subscriptions.beta_service import BetaService

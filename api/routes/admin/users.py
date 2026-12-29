@@ -261,6 +261,17 @@ def get_acquisition_funnel(
         .group_by(User.acquisition_source)
         .all()
     )
+    # Accounts made on lavoo.io/register, split by how the person arrived: a
+    # Facebook/Instagram ad click (fbclid or utm_source=facebook on the link,
+    # kept for 7 days) or any other visit (a normal sign-up).
+    register_counts = dict(
+        db.query(User.acquisition_source, func.count(User.id))
+        .filter(User.created_at >= since, User.signup_page == "register")
+        .group_by(User.acquisition_source)
+        .all()
+    )
+    register_from_ad = int(register_counts.get("facebook_ad", 0))
+    register_total = int(sum(register_counts.values()))
     campaign_rows = [
         {"campaign": name, **{stage: len(people) for stage, people in stages.items()}}
         for name, stages in campaign_people.items()
@@ -277,6 +288,13 @@ def get_acquisition_funnel(
             "total": len(page_signups),
             "from_ad": from_ad,
             "other": len(page_signups) - from_ad,
+        },
+        # lavoo.io/register's sign-ups: from the ad / a normal sign-up (a
+        # referral link counts as normal here; its own count is below).
+        "register_page_signups": {
+            "total": register_total,
+            "from_ad": register_from_ad,
+            "normal": register_total - register_from_ad,
         },
         "campaigns": campaign_rows,
         "signup_sources": {
@@ -392,6 +410,7 @@ def get_users(
                     "joinDate": user.created_at.strftime("%Y-%m-%d") if user.created_at else None,
                     "acquisition_source": user.acquisition_source or "normal_signup",
                     "utm_campaign": user.utm_campaign,
+                    "signup_page": user.signup_page,
                     "lastActive": last_active,
                     "last_active": last_active,
                     "analyses": analysis_count,
@@ -491,6 +510,7 @@ def get_user_details(
         "acquisition_source": user.acquisition_source or "normal_signup",
         "utm_source": user.utm_source,
         "utm_campaign": user.utm_campaign,
+        "signup_page": user.signup_page,
         "total_referrals": user.referral_count or 0,
         "referred_users": referral_names,
         "referred_by": referred_by,

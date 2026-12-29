@@ -158,6 +158,9 @@ class User(Base):
     # First-touch signup channel used by the admin acquisition report.
     # facebook_ad | referral | normal_signup
     acquisition_source = Column(String(32), nullable=False, default="normal_signup", server_default="normal_signup")
+    # The page the account was made on: register (lavoo.io/register) or
+    # checkup (the ad check-up page's Sign up tab). Empty for older accounts.
+    signup_page = Column(String(16), nullable=True)
 
     # Business profile fields
     company_name = Column(String(255), nullable=True)
@@ -1193,6 +1196,8 @@ class PendingSignup(Base):
     referrer_code = Column(String, nullable=True)
     utm_source = Column(String(100), nullable=True)
     utm_campaign = Column(String(150), nullable=True)
+    # The page the sign-up form was on (register | checkup), copied to the user.
+    signup_page = Column(String(16), nullable=True)
     verification_code = Column(String(6), nullable=False)
     code_expires_at = Column(DateTime(timezone=True), nullable=False)
     attempts = Column(Integer, default=0)  # failed verify attempts against this code
