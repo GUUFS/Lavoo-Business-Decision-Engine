@@ -616,3 +616,81 @@ def test_voo_angle_savepoint_and_stale_scheduled_recovery():
             assert rec_again == []
     finally:
         db.close()
+
+
+def test_pidgin_prompt_mirroring_detection_and_validation():
+    """Verify Voo responds cleanly to Nigerian Pidgin without breaking checks or overlap filtering."""
+    # Reset cached prompts so disk updates are tested directly
+    community_routes.VOO_CORE_TEXT = None
+    community_routes.VOO_GLOSSARY_TEXT = None
+    community_routes.VOO_ANGLE_SYSTEM_PROMPT = None
+    community_routes.VOO_FOLLOWUP_SYSTEM_PROMPT = None
+
+    angle_prompt = community_routes.get_voo_angle_system_prompt()
+    followup_prompt = community_routes.get_voo_followup_system_prompt()
+    assert "Write in the language the post used. If they wrote in Pidgin, answer in clear, simple Pidgin." in angle_prompt
+    assert "If they wrote in Pidgin, use clear, simple Pidgin" in followup_prompt
+    assert "Instagram dey help new people find your bags." in angle_prompt
+
+    # Unpunctuated Pidgin inquiry detected in fallback, while Pidgin win stays non-question
+    assert community_routes._is_question_discussion(
+        post_type="general",
+        title="Business slow",
+        content="Wetin I go do to bring buyers back?",
+    ) is True
+    assert community_routes._is_question_discussion(
+        post_type="general",
+        title="Aba market",
+        content="Abeg who sabi better supplier for shoe leather",
+    ) is True
+    assert community_routes._is_question_discussion(
+        post_type="shared-wins",
+        title="50 bags sold",
+        content="We don sell plenty bags this week, see how we run am",
+    ) is False
+
+    # Pidgin Angle JSON passes all deterministic guards
+    pidgin_angle = check_angle(
+        {
+            "respond": True,
+            "decline_reason": "none",
+            "question_type": "decision",
+            "reasoning": "Pidgin post asking Instagram vs WhatsApp.",
+            "direct_answer": "Use WhatsApp status first if plenty people already get your number.",
+            "obvious_answer": "Post more every day.",
+            "angle_type": "reframe",
+            "angle": (
+                "If plenty people already get your number, start with WhatsApp status. "
+                "If your list small, start with Instagram.\n\n"
+                "The two get different work. Instagram dey help new people find your bags. "
+                "WhatsApp status dey remind people wey already know you say you still dey sell. "
+                "Look where your problem dey. If na the same people dey buy every time, you need fresh faces."
+            ),
+            "test": "Out of the last ten bags wey you sell, how many buyers no get your number before?",
+        },
+        input_text="Abeg I dey sell bags. I wan know if make I focus on Instagram or WhatsApp status.",
+    )
+    assert pidgin_angle.ok, pidgin_angle.summary_reason()
+
+    # Pidgin follow-up sharing Pidgin glue words ("dey", "wey", "make", "don") passes anti-overlap
+    pidgin_followup = check_followup(
+        {
+            "respond": True,
+            "decline_reason": "none",
+            "reply_type": "new_details",
+            "changes_original": True,
+            "reasoning": "Member gets silent WhatsApp status views.",
+            "care": False,
+            "answer": (
+                "Stop to just post fine pictures alone. Put the price and one small reason why dem go act this week, "
+                "like only two pieces remain. Then DM five people wey view your status: \"You check my bag post today, "
+                "which colour you like pass?\" One real talk dey sell pass ten silent status views."
+            ),
+        },
+        input_text="Plenty people already get my number, but dem just dey view status no dey buy.",
+        original_angle="If plenty people already get your number, start with WhatsApp status.",
+        prior_voo_replies=[
+            "If plenty people already get your number, make you check who dey ask price and who dey silent."
+        ],
+    )
+    assert pidgin_followup.ok, pidgin_followup.summary_reason()

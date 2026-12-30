@@ -182,7 +182,10 @@ def _is_question_discussion(post_type: str = "", title: str = "", content: str =
         "help me with", "help me decide",
         "any recommendation", "any recommendations", "any advice on", "any thoughts on", "any suggestions for",
         "wondering if", "curious if anyone", "looking for advice", "seeking advice", "seeking recommendations",
-        "what are your thoughts", "would love your feedback", "would love feedback"
+        "what are your thoughts", "would love your feedback", "would love feedback",
+        "wetin ", "wetin be", "wetin i ", "wetin we ", "wetin you ",
+        "abeg who ", "abeg which ", "abeg wetin ", "abeg how ", "abeg help ",
+        "who sabi ", "how i go ", "how we go ", "which one better", "make i ",
     )
 
     # Check title prefix

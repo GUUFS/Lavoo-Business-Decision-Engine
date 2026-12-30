@@ -154,6 +154,9 @@ CONTEXT_STOPWORDS = frozenset({
     "the", "and", "for", "you", "your", "with", "that", "this", "what", "how",
     "should", "would", "could", "can", "are", "was", "have", "has", "from",
     "about", "into", "when", "why", "who", "any", "get", "more",
+    # Nigerian Pidgin glue words kept out of overlap/topic matching
+    "dey", "wey", "make", "wetin", "abeg", "una", "dem", "don", "fit",
+    "wan", "say", "shey", "abi", "omo", "pass", "just", "still",
 })
 
 _ABBREV_PATTERN = re.compile(
