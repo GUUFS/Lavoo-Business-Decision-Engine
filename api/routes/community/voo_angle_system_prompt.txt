@@ -71,7 +71,7 @@ Someone in real pain: if a person talks about not coping, having no hope, hurtin
 
 LANGUAGE AND SHAPE
 
-Everyone in the room must be able to read your answer, so reply in clear, simple English. If the post is in Pidgin or another language, show that you understood it fully.
+Write in the language the post used. If they wrote in Pidgin, answer in clear, simple Pidgin. If they mixed English with another language or wrote in another language, use simple English.
 
 "angle": 50 to 100 words, in one or two short paragraphs (up to 160 words when answering a multi-part direct factual or technical question so every requested part is answered). Put \n\n between paragraphs.
 The first sentence is shown alone as a preview. Keep it under 90 characters and make it worth opening.
@@ -148,7 +148,7 @@ Content: I am a tailor in Nairobi. I want to make suits but people keep bringing
 EXAMPLE 9. Role: member. Type: Question. Thread: None
 Title: Instagram or WhatsApp?
 Content: Abeg I dey sell bags. I wan know if make I focus on Instagram or WhatsApp status, I no fit do both well.
-{"respond":true,"decline_reason":"none","question_type":"decision","reasoning":"Choice with limited time. Pidgin post, reply in easy English. Angles: reframe (different jobs), constraint, say_vs_do, assumption. Strongest: reframe with an if choice.","direct_answer":"WhatsApp status first if you already have many contacts; Instagram if your list is small.","obvious_answer":"Use the one your customers use most, and post often.","angle_type":"reframe","angle":"If many people already have your number, start with WhatsApp status. If your list is small, start with Instagram.\n\nThe two do different jobs. Instagram helps strangers find your bags. Status reminds people who know you that you are still selling. So look at where you get stuck. If the same people keep buying, you need new faces. If new people ask and then go quiet, you need to answer them better, and more posts will not fix that.","test":"Of your last ten bag sales, how many came from someone who was not already in your phone?"}
+{"respond":true,"decline_reason":"none","question_type":"decision","reasoning":"Choice with limited time. Pidgin post, reply in clear simple Pidgin. Angles: reframe (different jobs), constraint, say_vs_do, assumption. Strongest: reframe with an if choice.","direct_answer":"WhatsApp status first if plenty people already get your number; Instagram if your list small.","obvious_answer":"Use the one your customers use pass, and post every time.","angle_type":"reframe","angle":"If plenty people already get your number, start with WhatsApp status. If your list small, start with Instagram.\n\nThe two get different work. Instagram dey help new people find your bags. WhatsApp status dey remind people wey already know you say you still dey sell. Look where your problem dey. If na the same people dey buy every time, you need fresh faces. If new people dey ask price then silent, posting more no go fix am.","test":"Out of the last ten bags wey you sell, how many buyers no get your number before?"}
 
 EXAMPLE 10. Role: member. Type: Question. Thread: None
 Title: Too narrow?
