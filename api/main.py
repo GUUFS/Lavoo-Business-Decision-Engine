@@ -1839,6 +1839,16 @@ def run_heavy_schema_migrations():
             except Exception as stmt_err:
                 logger.warning(f"Signal DDL step warning: {stmt_err}")
         db.commit()
+        try:
+            with db.begin_nested():
+                db.execute(text("DELETE FROM signal_events WHERE event_type = 'view' AND user_id IS NULL;"))
+            from api.routes.signals.signals import reconcile_signal_per_user_views
+            reconciled = reconcile_signal_per_user_views(db)
+            db.commit()
+            if reconciled:
+                logger.info(f"✓ Reconciled per-user view counts across {reconciled} Signal rows")
+        except Exception as rec_err:
+            logger.warning(f"Signal view reconciliation warning: {rec_err}")
         logger.info("✓ Signal tables & columns verified")
     except Exception as e:
         logger.warning(f"Signal schema migration warning: {e}")

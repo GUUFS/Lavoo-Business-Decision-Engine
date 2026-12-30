@@ -18,17 +18,23 @@ EDITED = datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
 def test_reading_a_post_keeps_its_edit_date(db):
     # 1. A published post last edited on 20 Nov.
     author = User(name="Editor", email="editor@signal.test", password="x", confirm_password="x")
-    db.add(author)
+    reader1 = User(name="Reader One", email="reader1@signal.test", password="x", confirm_password="x")
+    reader2 = User(name="Reader Two", email="reader2@signal.test", password="x", confirm_password="x")
+    db.add_all([author, reader1, reader2])
     db.flush()
     post = Signal(author_id=author.id, title="The board that said never", slug="board-said-never-test",
                   content="Body", status="published", published_at=EDITED, updated_at=EDITED, view_count=0)
     db.add(post)
     db.flush()
-    # 2. Someone reads it twice.
+    # 2. Reader 1 opens it twice -> counts once; Reader 2 opens it -> counts twice;
+    #    anonymous and author opens do not inflate the per-user read count.
     for _ in range(2):
-        run_handler(get_signal(str(post.id), Response(), db, None))
+        run_handler(get_signal(str(post.id), Response(), db, reader1))
+    run_handler(get_signal(str(post.id), Response(), db, reader2))
+    run_handler(get_signal(str(post.id), Response(), db, None))
+    run_handler(get_signal(str(post.id), Response(), db, author))
     db.refresh(post)
-    # 3. Two views counted; the edit date has not moved.
+    # 3. Two unique readers counted; the edit date has not moved.
     assert post.view_count == 2
     assert post.updated_at == EDITED
 
@@ -194,9 +200,11 @@ def test_signal_v37_bookmark_reader_state_briefing_and_analytics(db):
 
     track_view_res = run_handler(track_signal_event(created["id"], SignalEventRequest(event_type="view"), db, reader))
     assert track_view_res["counted"] is True
-    # Repeat view by same reader within 30 minutes is deduplicated.
+    # Repeat view or check-up event by the same reader is permanently deduplicated per user.
     dup_view_res = run_handler(track_signal_event(created["id"], SignalEventRequest(event_type="view"), db, reader))
     assert dup_view_res["counted"] is False
+    dup_checkup_res = run_handler(track_signal_event(created["id"], SignalEventRequest(event_type="checkup_start"), db, reader))
+    assert dup_checkup_res["counted"] is False
 
     shared_analytics = run_handler(get_signal_analytics(Response(), other_mod, db))
     assert shared_analytics["summary"]["published_count"] == analytics["summary"]["published_count"]
@@ -207,5 +215,6 @@ def test_signal_v37_bookmark_reader_state_briefing_and_analytics(db):
         + shared_analytics["timeseries_30d"][-1]["bookmarks"]
     )
     created_piece = next(p for p in shared_analytics["pieces"] if p["id"] == created["id"])
+    assert created_piece["view_count"] == 1
     assert created_piece["can_edit"] is False
     assert created_piece["author_name"] == "Mod"
