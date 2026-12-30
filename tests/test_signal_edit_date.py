@@ -73,6 +73,11 @@ def test_the_slug_lookup_is_light_and_does_not_count_a_view(db):
     assert run_handler(get_signal_slug(post.id, db)) == {"id": post.id, "slug": "slug-test"}
     db.refresh(post)
     assert post.view_count == 0
+    # Passing track_view=False (used by Next.js SSR/metadata/prefetches) also does not count a view.
+    ssr_preview = run_handler(get_signal(str(post.id), Response(), db, None, track_view=False))
+    assert ssr_preview["id"] == post.id
+    db.refresh(post)
+    assert post.view_count == 0
     # The public post leaves out a picture stored inside the account.
     public = run_handler(get_signal(str(post.id), Response(), db, None))
     assert public["author"]["avatar_url"] is None
@@ -177,3 +182,30 @@ def test_signal_v37_bookmark_reader_state_briefing_and_analytics(db):
     assert analytics["summary"]["subscribers_count"] >= 1
     assert analytics["funnel"]["checkup_starts"] >= 1
     assert analytics["voo_insight"]["headline"]
+
+    # Every non-admin moderator sees the same platform-wide Signal analytics,
+    # and timeseries interactions do not double-count daily views.
+    other_mod = User(
+        name="Other Mod", email="other_mod@signal.test", password="x", confirm_password="x",
+        role="moderator", is_admin=False,
+    )
+    db.add(other_mod)
+    db.flush()
+
+    track_view_res = run_handler(track_signal_event(created["id"], SignalEventRequest(event_type="view"), db, reader))
+    assert track_view_res["counted"] is True
+    # Repeat view by same reader within 30 minutes is deduplicated.
+    dup_view_res = run_handler(track_signal_event(created["id"], SignalEventRequest(event_type="view"), db, reader))
+    assert dup_view_res["counted"] is False
+
+    shared_analytics = run_handler(get_signal_analytics(Response(), other_mod, db))
+    assert shared_analytics["summary"]["published_count"] == analytics["summary"]["published_count"]
+    assert shared_analytics["summary"]["total_views"] >= 1
+    assert shared_analytics["timeseries_30d"][-1]["interactions"] == (
+        shared_analytics["timeseries_30d"][-1]["likes"]
+        + shared_analytics["timeseries_30d"][-1]["comments"]
+        + shared_analytics["timeseries_30d"][-1]["bookmarks"]
+    )
+    created_piece = next(p for p in shared_analytics["pieces"] if p["id"] == created["id"])
+    assert created_piece["can_edit"] is False
+    assert created_piece["author_name"] == "Mod"
