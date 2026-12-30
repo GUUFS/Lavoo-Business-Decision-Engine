@@ -365,35 +365,135 @@ def _is_automated_signal_request(request: Optional[Request]) -> bool:
     return bool(ua and _SIGNAL_BOT_UA_RE.search(ua))
 
 
+def _compute_unique_signal_readers(
+    db: Session,
+    signals: list[Signal],
+) -> dict[int, set[int]]:
+    """
+    Compute the set of distinct authenticated user IDs (excluding each post's author)
+    who genuinely engaged with each Signal via views, reader progress/completion,
+    likes, bookmarks, or comments. Every count is strictly 1 per user per article.
+    """
+    readers: dict[int, set[int]] = {s.id: set() for s in signals}
+    if not signals:
+        return readers
+
+    author_by_id = {s.id: s.author_id for s in signals}
+    post_ids = list(readers.keys())
+    post_id_set = set(post_ids)
+
+    def add_reader(sid: int, uid: Optional[int]) -> None:
+        if sid in readers and uid is not None and int(uid) != author_by_id.get(sid):
+            readers[sid].add(int(uid))
+
+    for sid, uid in (
+        db.query(SignalEvent.signal_id, SignalEvent.user_id)
+        .filter(
+            SignalEvent.signal_id.in_(post_ids),
+            SignalEvent.user_id.isnot(None),
+            SignalEvent.event_type.in_(tuple(VALID_SIGNAL_EVENTS)),
+        )
+        .all()
+    ):
+        add_reader(sid, uid)
+
+    for uid, pmap, comp_ids in db.query(
+        SignalReaderState.user_id,
+        SignalReaderState.progress_map,
+        SignalReaderState.completed_ids,
+    ).all():
+        if uid is None:
+            continue
+        if isinstance(pmap, dict):
+            for raw_sid in pmap.keys():
+                try:
+                    sid_int = int(raw_sid)
+                except (TypeError, ValueError):
+                    continue
+                if sid_int in post_id_set:
+                    add_reader(sid_int, uid)
+        if isinstance(comp_ids, list):
+            for raw_sid in comp_ids:
+                try:
+                    sid_int = int(raw_sid)
+                except (TypeError, ValueError):
+                    continue
+                if sid_int in post_id_set:
+                    add_reader(sid_int, uid)
+
+    for sid, uid in (
+        db.query(SignalLike.signal_id, SignalLike.user_id)
+        .filter(SignalLike.signal_id.in_(post_ids), SignalLike.user_id.isnot(None))
+        .all()
+    ):
+        add_reader(sid, uid)
+
+    for sid, uid in (
+        db.query(SignalBookmark.signal_id, SignalBookmark.user_id)
+        .filter(SignalBookmark.signal_id.in_(post_ids), SignalBookmark.user_id.isnot(None))
+        .all()
+    ):
+        add_reader(sid, uid)
+
+    for sid, uid in (
+        db.query(SignalComment.signal_id, SignalComment.user_id)
+        .filter(
+            SignalComment.signal_id.in_(post_ids),
+            SignalComment.is_deleted == False,  # noqa: E712
+            SignalComment.user_id.isnot(None),
+        )
+        .all()
+    ):
+        add_reader(sid, uid)
+
+    return readers
+
+
+def reconcile_signal_per_user_views(db: Session) -> int:
+    """
+    Recompute every Signal's `view_count` directly from distinct non-author users,
+    clearing historical unauthenticated HTTP/bot inflation without altering updated_at.
+    """
+    all_signals = db.query(Signal).all()
+    if not all_signals:
+        return 0
+    readers = _compute_unique_signal_readers(db, all_signals)
+    updated = 0
+    for s in all_signals:
+        expected = len(readers.get(s.id, set()))
+        if (s.view_count or 0) != expected:
+            s.view_count = expected
+            _keep_edit_date(s)
+            updated += 1
+    if updated:
+        db.flush()
+    return updated
+
+
 def _count_signal_view(
     db: Session,
     signal: Signal,
     user_id: Optional[int],
-    dedupe_minutes: int = 30,
 ) -> bool:
     """
-    Record a single genuine Signal read (`view_count` + `SignalEvent`), skipping
-    author self-views and deduplicating repeat views per signed-in reader.
+    Record at most 1 view per signed-in user per article (excluding the author
+    and skipping anonymous/bot requests so every read count is strictly per user).
     """
-    if user_id is not None:
-        if signal.author_id == user_id:
-            return False
-        cutoff = datetime.now(timezone.utc) - timedelta(minutes=dedupe_minutes)
-        recent = (
-            db.query(SignalEvent.id)
-            .filter(
-                SignalEvent.signal_id == signal.id,
-                SignalEvent.user_id == user_id,
-                SignalEvent.event_type == "view",
-                SignalEvent.created_at >= cutoff,
-            )
-            .first()
-        )
-        if recent:
-            return False
+    if user_id is None or signal.author_id == user_id:
+        return False
 
-    signal.view_count = (signal.view_count or 0) + 1
-    _keep_edit_date(signal)  # a counter changed, not the post
+    already_viewed = (
+        db.query(SignalEvent.id)
+        .filter(
+            SignalEvent.signal_id == signal.id,
+            SignalEvent.user_id == user_id,
+            SignalEvent.event_type == "view",
+        )
+        .first()
+    )
+    if already_viewed:
+        return False
+
     try:
         with db.begin_nested():
             db.add(SignalEvent(
@@ -404,6 +504,11 @@ def _count_signal_view(
             ))
     except Exception as ev_err:
         logger.warning(f"Signal view event log skipped: {ev_err}")
+        return False
+
+    readers = _compute_unique_signal_readers(db, [signal])
+    signal.view_count = len(readers.get(signal.id, set()))
+    _keep_edit_date(signal)  # a counter changed, not the post
     return True
 
 
@@ -1065,7 +1170,7 @@ def track_signal_event(
     current_user: Optional[User] = Depends(get_current_user_optional),
     request: Request = None,
 ):
-    """Record a real Signal engagement or Check-up conversion event in PostgreSQL."""
+    """Record a genuine per-user Signal engagement or Check-up conversion event in PostgreSQL."""
     ev_type = str(payload.event_type or "").strip().lower()
     if ev_type not in VALID_SIGNAL_EVENTS:
         raise HTTPException(status_code=400, detail=f"Invalid event_type. Must be one of: {', '.join(sorted(VALID_SIGNAL_EVENTS))}.")
@@ -1077,13 +1182,26 @@ def track_signal_event(
     uid = current_user.id if isinstance(current_user, User) else None
     ptag = _normalize_problem_tag(payload.problem_tag) or _infer_problem_tag(signal)
 
+    if _is_automated_signal_request(request) or uid is None:
+        return {"status": "skipped", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag, "counted": False}
+
     if ev_type == "view":
-        if _is_automated_signal_request(request):
-            return {"status": "skipped", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag, "counted": False}
         counted = _count_signal_view(db, signal, uid)
         if counted:
             db.commit()
         return {"status": "success", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag, "counted": counted}
+
+    existing = (
+        db.query(SignalEvent.id)
+        .filter(
+            SignalEvent.signal_id == signal.id,
+            SignalEvent.user_id == uid,
+            SignalEvent.event_type == ev_type,
+        )
+        .first()
+    )
+    if existing:
+        return {"status": "success", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag, "counted": False}
 
     ev = SignalEvent(
         signal_id=signal.id,
@@ -1093,7 +1211,7 @@ def track_signal_event(
     )
     db.add(ev)
     db.commit()
-    return {"status": "success", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag}
+    return {"status": "success", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag, "counted": True}
 
 
 @router.get("/manage/analytics")
@@ -1102,7 +1220,7 @@ def get_signal_analytics(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Shared platform-wide PostgreSQL engagement, conversion funnel, and Voo recommendations for moderators."""
+    """Shared platform-wide per-user PostgreSQL engagement, conversion funnel, and Voo recommendations for moderators."""
     response.headers["Cache-Control"] = "no-store"
     _require_moderator(current_user)
 
@@ -1110,33 +1228,71 @@ def get_signal_analytics(
     all_posts = query.order_by(desc(Signal.published_at), desc(Signal.created_at)).all()
     post_ids = [s.id for s in all_posts]
     post_id_set = set(post_ids)
+    author_by_id = {s.id: s.author_id for s in all_posts}
 
+    readers_by_signal = _compute_unique_signal_readers(db, all_posts)
+    views_by_signal: dict[int, int] = {sid: len(uids) for sid, uids in readers_by_signal.items()}
+
+    # Keep stored signal.view_count aligned with unique non-author human readers.
+    synced_any = False
+    for s in all_posts:
+        expected_views = views_by_signal.get(s.id, 0)
+        if (s.view_count or 0) != expected_views:
+            s.view_count = expected_views
+            _keep_edit_date(s)
+            synced_any = True
+    if synced_any:
+        db.commit()
+
+    like_counts: dict[int, int] = {}
+    comment_counts: dict[int, int] = {}
     bookmark_counts: dict[int, int] = {}
     if post_ids:
         for sid, cnt in (
-            db.query(SignalBookmark.signal_id, func.count(SignalBookmark.id))
-            .filter(SignalBookmark.signal_id.in_(post_ids))
+            db.query(SignalLike.signal_id, func.count(func.distinct(SignalLike.user_id)))
+            .filter(SignalLike.signal_id.in_(post_ids), SignalLike.user_id.isnot(None))
+            .group_by(SignalLike.signal_id)
+            .all()
+        ):
+            like_counts[sid] = int(cnt)
+
+        for sid, cnt in (
+            db.query(SignalComment.signal_id, func.count(func.distinct(SignalComment.user_id)))
+            .filter(
+                SignalComment.signal_id.in_(post_ids),
+                SignalComment.is_deleted == False,  # noqa: E712
+                SignalComment.user_id.isnot(None),
+            )
+            .group_by(SignalComment.signal_id)
+            .all()
+        ):
+            comment_counts[sid] = int(cnt)
+
+        for sid, cnt in (
+            db.query(SignalBookmark.signal_id, func.count(func.distinct(SignalBookmark.user_id)))
+            .filter(SignalBookmark.signal_id.in_(post_ids), SignalBookmark.user_id.isnot(None))
             .group_by(SignalBookmark.signal_id)
             .all()
         ):
             bookmark_counts[sid] = int(cnt)
 
-    # Completion counts stored inside signal_reader_states.completed_ids
-    completion_counts: dict[int, int] = {}
-    total_completed_reads = 0
-    for (comp_list,) in db.query(SignalReaderState.completed_ids).all():
-        if isinstance(comp_list, list):
-            for sid in comp_list:
-                if sid in post_id_set:
-                    completion_counts[sid] = completion_counts.get(sid, 0) + 1
-                    total_completed_reads += 1
+    # Completion counts stored inside signal_reader_states.completed_ids (1 per user per signal)
+    completed_users: dict[int, set[int]] = {}
+    for uid, comp_list in db.query(SignalReaderState.user_id, SignalReaderState.completed_ids).all():
+        if uid is None or not isinstance(comp_list, list):
+            continue
+        for sid in comp_list:
+            if sid in post_id_set and uid != author_by_id.get(sid):
+                completed_users.setdefault(sid, set()).add(int(uid))
+    completion_counts: dict[int, int] = {sid: len(uids) for sid, uids in completed_users.items()}
+    total_completed_reads = sum(completion_counts.values())
 
-    # Event counts stored in signal_events
+    # Event counts stored in signal_events — strictly 1 per distinct authenticated user per (signal, event_type)
     event_counts: dict[tuple[int, str], int] = {}
     if post_ids:
         for sid, etype, cnt in (
-            db.query(SignalEvent.signal_id, SignalEvent.event_type, func.count(SignalEvent.id))
-            .filter(SignalEvent.signal_id.in_(post_ids))
+            db.query(SignalEvent.signal_id, SignalEvent.event_type, func.count(func.distinct(SignalEvent.user_id)))
+            .filter(SignalEvent.signal_id.in_(post_ids), SignalEvent.user_id.isnot(None))
             .group_by(SignalEvent.signal_id, SignalEvent.event_type)
             .all()
         ):
@@ -1146,9 +1302,9 @@ def get_signal_analytics(
         SignalNewsletterSubscriber.is_active == True  # noqa: E712
     ).count()
 
-    total_views = sum(s.view_count or 0 for s in all_posts)
-    total_likes = sum(s.like_count or 0 for s in all_posts)
-    total_comments = sum(s.comment_count or 0 for s in all_posts)
+    total_views = sum(views_by_signal.get(s.id, 0) for s in all_posts)
+    total_likes = sum(like_counts.get(s.id, 0) for s in all_posts)
+    total_comments = sum(comment_counts.get(s.id, 0) for s in all_posts)
     total_bookmarks = sum(bookmark_counts.values())
     total_checkup_clicks = sum(event_counts.get((s.id, "checkup_click"), 0) for s in all_posts)
     total_checkup_starts = sum(event_counts.get((s.id, "checkup_start"), 0) for s in all_posts)
@@ -1156,7 +1312,7 @@ def get_signal_analytics(
     published_posts = [s for s in all_posts if s.status == "published"]
     draft_posts = [s for s in all_posts if s.status != "published"]
 
-    # 30-day activity series from real timestamps
+    # 30-day per-user activity series (each (signal_id, user_id) counts once on its first date)
     now = datetime.now(timezone.utc)
     day_keys = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(29, -1, -1)]
     likes_by_day: dict[str, int] = {k: 0 for k in day_keys}
@@ -1167,38 +1323,79 @@ def get_signal_analytics(
 
     if post_ids:
         since = now - timedelta(days=30)
-        for (dt,) in db.query(SignalLike.created_at).filter(
-            SignalLike.signal_id.in_(post_ids), SignalLike.created_at >= since
-        ).all():
-            if dt:
+        seen_likes: set[tuple[int, int]] = set()
+        for sid, uid, dt in (
+            db.query(SignalLike.signal_id, SignalLike.user_id, SignalLike.created_at)
+            .filter(SignalLike.signal_id.in_(post_ids), SignalLike.user_id.isnot(None))
+            .order_by(SignalLike.created_at.asc())
+            .all()
+        ):
+            if (sid, uid) in seen_likes:
+                continue
+            seen_likes.add((sid, uid))
+            if dt and dt >= since:
                 k = dt.strftime("%Y-%m-%d")
                 if k in likes_by_day:
                     likes_by_day[k] += 1
-        for (dt,) in db.query(SignalComment.created_at).filter(
-            SignalComment.signal_id.in_(post_ids),
-            SignalComment.is_deleted == False,  # noqa: E712
-            SignalComment.created_at >= since,
-        ).all():
-            if dt:
+
+        seen_comments: set[tuple[int, int]] = set()
+        for sid, uid, dt in (
+            db.query(SignalComment.signal_id, SignalComment.user_id, SignalComment.created_at)
+            .filter(
+                SignalComment.signal_id.in_(post_ids),
+                SignalComment.is_deleted == False,  # noqa: E712
+                SignalComment.user_id.isnot(None),
+            )
+            .order_by(SignalComment.created_at.asc())
+            .all()
+        ):
+            if (sid, uid) in seen_comments:
+                continue
+            seen_comments.add((sid, uid))
+            if dt and dt >= since:
                 k = dt.strftime("%Y-%m-%d")
                 if k in comments_by_day:
                     comments_by_day[k] += 1
-        for (dt,) in db.query(SignalBookmark.created_at).filter(
-            SignalBookmark.signal_id.in_(post_ids), SignalBookmark.created_at >= since
-        ).all():
-            if dt:
+
+        seen_bookmarks: set[tuple[int, int]] = set()
+        for sid, uid, dt in (
+            db.query(SignalBookmark.signal_id, SignalBookmark.user_id, SignalBookmark.created_at)
+            .filter(SignalBookmark.signal_id.in_(post_ids), SignalBookmark.user_id.isnot(None))
+            .order_by(SignalBookmark.created_at.asc())
+            .all()
+        ):
+            if (sid, uid) in seen_bookmarks:
+                continue
+            seen_bookmarks.add((sid, uid))
+            if dt and dt >= since:
                 k = dt.strftime("%Y-%m-%d")
                 if k in bookmarks_by_day:
                     bookmarks_by_day[k] += 1
-        for etype, dt in db.query(SignalEvent.event_type, SignalEvent.created_at).filter(
-            SignalEvent.signal_id.in_(post_ids), SignalEvent.created_at >= since
-        ).all():
-            if dt:
-                k = dt.strftime("%Y-%m-%d")
-                if etype == "view" and k in views_by_day:
-                    views_by_day[k] += 1
-                elif etype in ("checkup_click", "checkup_start") and k in checkups_by_day:
-                    checkups_by_day[k] += 1
+
+        seen_views: set[tuple[int, int]] = set()
+        seen_checkups: set[tuple[int, int, str]] = set()
+        for sid, uid, etype, dt in (
+            db.query(SignalEvent.signal_id, SignalEvent.user_id, SignalEvent.event_type, SignalEvent.created_at)
+            .filter(SignalEvent.signal_id.in_(post_ids), SignalEvent.user_id.isnot(None))
+            .order_by(SignalEvent.created_at.asc())
+            .all()
+        ):
+            if etype == "view":
+                if uid == author_by_id.get(sid) or (sid, uid) in seen_views:
+                    continue
+                seen_views.add((sid, uid))
+                if dt and dt >= since:
+                    k = dt.strftime("%Y-%m-%d")
+                    if k in views_by_day:
+                        views_by_day[k] += 1
+            elif etype in ("checkup_click", "checkup_start"):
+                if (sid, uid, etype) in seen_checkups:
+                    continue
+                seen_checkups.add((sid, uid, etype))
+                if dt and dt >= since:
+                    k = dt.strftime("%Y-%m-%d")
+                    if k in checkups_by_day:
+                        checkups_by_day[k] += 1
 
     timeseries = [
         {
@@ -1226,6 +1423,7 @@ def get_signal_analytics(
     }
     for s in published_posts:
         cat = s.category or "Uncategorized"
+        v_cnt = views_by_signal.get(s.id, 0)
         entry = desk_breakdown.setdefault(cat, {
             "category": cat,
             "count": 0,
@@ -1235,21 +1433,21 @@ def get_signal_analytics(
             "checkup_starts": 0,
         })
         entry["count"] += 1
-        entry["views"] += s.view_count or 0
-        entry["likes"] += s.like_count or 0
-        entry["comments"] += s.comment_count or 0
+        entry["views"] += v_cnt
+        entry["likes"] += like_counts.get(s.id, 0)
+        entry["comments"] += comment_counts.get(s.id, 0)
         starts = event_counts.get((s.id, "checkup_start"), 0)
         entry["checkup_starts"] += starts
 
         pslug = _infer_problem_tag(s)
         p_entry = problem_breakdown[pslug]
         p_entry["count"] += 1
-        p_entry["views"] += s.view_count or 0
+        p_entry["views"] += v_cnt
         p_entry["checkup_starts"] += starts
 
     pieces = []
     for s in all_posts:
-        views_n = s.view_count or 0
+        views_n = views_by_signal.get(s.id, 0)
         clicks_n = event_counts.get((s.id, "checkup_click"), 0)
         starts_n = event_counts.get((s.id, "checkup_start"), 0)
         rate_100 = round((starts_n / views_n) * 100, 1) if views_n > 0 else 0.0
@@ -1266,8 +1464,8 @@ def get_signal_analytics(
             "published_at": s.published_at.isoformat() if s.published_at else None,
             "read_time": s.read_time or "3 min read",
             "view_count": views_n,
-            "like_count": s.like_count or 0,
-            "comment_count": s.comment_count or 0,
+            "like_count": like_counts.get(s.id, 0),
+            "comment_count": comment_counts.get(s.id, 0),
             "bookmark_count": bookmark_counts.get(s.id, 0),
             "completion_count": completion_counts.get(s.id, 0),
             "checkup_clicks": clicks_n,
@@ -1287,7 +1485,7 @@ def get_signal_analytics(
     )
     top_piece = max(
         published_posts,
-        key=lambda s: (event_counts.get((s.id, "checkup_start"), 0), s.view_count or 0),
+        key=lambda s: (event_counts.get((s.id, "checkup_start"), 0), views_by_signal.get(s.id, 0)),
         default=None,
     )
     waiting_review = [s for s in draft_posts if _signal_stage(s) == "Review"]
@@ -1304,7 +1502,7 @@ def get_signal_analytics(
         strongest = ranked_problems[0]
         gap_topic = next((p for p in under_covered if p["count"] == 0), under_covered[0])
         review_note = f" {len(waiting_review)} draft is waiting in Review." if waiting_review else ""
-        top_ref = f'"{top_piece.title}" ({top_piece.view_count or 0} views)' if top_piece else strongest["label"]
+        top_ref = f'"{top_piece.title}" ({views_by_signal.get(top_piece.id, 0)} views)' if top_piece else strongest["label"]
         voo_insight = {
             "meta": "What to write next",
             "headline": f"Write next for {gap_topic['label']}",
