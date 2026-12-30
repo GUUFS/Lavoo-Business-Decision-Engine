@@ -64,6 +64,7 @@ from decision_engine.voo_checks import (
     check_summary as _voo_check_summary,
     clean_visible_text,
     extract_opening_snippet as _extract_opening,
+    is_pidgin_text as _is_pidgin_text,
     lavoo_term_in_text as _lavoo_term_in_text,
     mentions_lavoo as _mentions_lavoo,
     render_template_single_pass as _render_voo_template,
@@ -427,6 +428,7 @@ def _run_angle_checks(
     is_team_poll = author_role == "lavoo_team" or (post_type or "").strip().lower() == "platform poll"
     post_text = f"{post_title} {post_content}".lower()
     allow_lavoo = is_team_poll or _mentions_lavoo(post_text)
+    require_pidgin = _is_pidgin_text(f"{post_title}\n{post_content}")
     allowed_handles = re.findall(r"@([a-zA-Z0-9_]+)", thread_replies_str or "")
     return _voo_check_angle(
         data,
@@ -437,6 +439,7 @@ def _run_angle_checks(
         allow_lavoo_terms=allow_lavoo,
         prior_lavoo_context=post_text,
         allow_empty_direct_test=True,
+        require_pidgin=require_pidgin,
     )
 
 
@@ -491,6 +494,11 @@ def _run_followup_checks(
     )
     prior_context = f"{post_title} {post_content} {conversation_str} {cleaned_latest}".lower()
     allow_lavoo = is_team_poll or _mentions_lavoo(prior_context)
+    latest_only = latest_reply_text or ""
+    for marker in ("[DIRECT QUESTION / FOLLOW-UP TO VOO]\n", "[EXPLICIT @voo MENTION IN COMMENT]\n"):
+        if marker in latest_only:
+            latest_only = latest_only.split(marker, 1)[1]
+    require_pidgin = _is_pidgin_text(latest_only)
     allowed_handles = re.findall(
         r"@([a-zA-Z0-9_]+)",
         f"{post_title} {post_content} {conversation_str} {latest_reply_text}",
@@ -509,6 +517,7 @@ def _run_followup_checks(
         allow_lavoo_terms=allow_lavoo,
         prior_lavoo_context=prior_context,
         is_explicit_voo_question=is_explicit_voo_question,
+        require_pidgin=require_pidgin,
     )
 
 
@@ -696,7 +705,14 @@ def _generate_voo_angle_reply(
         "recent_angle_types": recent_angle_types or "None",
     }
 
-    retry_note = ""
+    require_pidgin = _is_pidgin_text(f"{question_title}\n{question_content}")
+    retry_note = (
+        "Language requirement: This member wrote in Nigerian Pidgin. "
+        "Write both \"angle\" and \"test\" in clear, simple Nigerian Pidgin, not standard English, "
+        "even if the post uses English business words or asks about Lavoo."
+        if require_pidgin
+        else ""
+    )
     last_soft_candidate: Optional[Tuple[dict, Optional[str], List[str]]] = None
 
     # Attempt 1 on primary provider (with configured web search);
@@ -896,7 +912,14 @@ def _generate_voo_followup_reply(
         and ("?" in raw_latest_body or len(non_tag_words) >= 4)
     )
 
-    retry_note = ""
+    require_pidgin = _is_pidgin_text(raw_latest_body)
+    retry_note = (
+        "Language requirement: This follow-up question is in Nigerian Pidgin. "
+        "Write \"answer\" in clear, simple Nigerian Pidgin, not standard English, "
+        "even if it mixes in English business words."
+        if require_pidgin
+        else ""
+    )
     last_soft_candidate: Optional[Tuple[dict, Optional[str]]] = None
     attempts_plan = [("primary", None), ("primary_retry", None), ("backup", "nvidia")]
 

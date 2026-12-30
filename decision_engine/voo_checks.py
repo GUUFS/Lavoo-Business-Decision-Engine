@@ -222,6 +222,72 @@ def render_template_single_pass(
     return re.sub(r"\{([a-zA-Z0-9_]+)\}", _replace, template or "")
 
 
+_PIDGIN_CORE_PATTERNS: Tuple[str, ...] = (
+    r"\bwetin\b",
+    r"\bdey\b",
+    r"\bwey\b",
+    r"\bsabi\b",
+    r"\bwahala\b",
+    r"\buna\b",
+    r"\bshey\b",
+    r"\babi\b",
+    r"\bwaka\b",
+    r"\bpikin\b",
+    r"\bcomot\b",
+    r"\banyhow\b",
+    r"\bogbonge\b",
+    r"\byawa\b",
+    r"\bkatakata\b",
+    r"\bpalava\b",
+    r"\bchook\b",
+    r"\bbiko\b",
+    r"\btaya\b",
+    r"\bgree\b",
+    r"\bno\s+(?:fit|dey|go|wan|gree|sabi|get|need|sure|worry|be|mean|work|buy|sell|pay|bring|give)\b",
+    r"\bdon\s+(?:tire|try|do|sell|buy|taya|cast|spoil|reach|start|finish|land|enter|tay|drop|plenty)\b",
+    r"\b(?:wetin|how)\s+(?:i|we|you|dem|una)\s+go\b",
+    r"\bno\s+go\b",
+    r"\be\s+(?:go|no|dey|don|fit|make|be|never)\b",
+    r"\bmake\s+(?:i|we|dem|una)\b",
+    r"(?:^|[.!?,;:\n]\s*|\bif\s+)make\s+you\b",
+    r"\b(?:i|you|we|dem|una)\s+wan\b|\bwan\s+(?:know|sell|buy|start|open|do|try|grow|ask|learn|check|use)\b",
+    r"\bdem\s+(?:dey|no|go|don|fit|wan|say|never|just|like|ask)\b",
+    r"\bna\s+(?:him|so|why|true|lie|real|problem|work|money|you|me|dem|una|we)\b|\bna\s+the\s+same\b",
+    r"\b(?:give|sell|buy|fix|try|do|check|run|use|keep|drop|start|share|send|post|write)\s+am\b",
+    r"\bplenty\s+(?:people|customers|buyers|sales|orders|money|time|work|things)\b",
+    r"\b(?:better|good|quick|plenty|hard|sell|work|sweet|easy)\s+pass\b",
+)
+
+_PIDGIN_INTERJECTION_PATTERNS: Tuple[str, ...] = (
+    r"\bomo\b",
+    r"\babeg\b",
+    r"\bsha\b",
+    r"\bjare\b",
+)
+
+
+def is_pidgin_text(text: str) -> bool:
+    """
+    Detect Nigerian Pidgin (including posts that mix Pidgin grammar with English
+    business words) while avoiding false positives on standard English or Lavoo 'Chops'.
+    """
+    cleaned = re.sub(r"https?://\S+|@[a-zA-Z0-9_.-]+", " ", str(text or "")).lower()
+    if not cleaned.strip():
+        return False
+    score = 0
+    for pat in _PIDGIN_CORE_PATTERNS:
+        if re.search(pat, cleaned):
+            score += 2
+            if score >= 2:
+                return True
+    for pat in _PIDGIN_INTERJECTION_PATTERNS:
+        if re.search(pat, cleaned):
+            score += 1
+            if score >= 2:
+                return True
+    return False
+
+
 def _has_phrase(text: str, phrase: str) -> bool:
     escaped = re.escape(phrase)
     return bool(re.search(rf"(?:^|[^\w]){escaped}(?=$|[^\w])", text or "", re.IGNORECASE))
@@ -433,6 +499,7 @@ def check_angle(
     allow_lavoo_terms: bool = False,
     prior_lavoo_context: str = "",
     allow_empty_direct_test: bool = True,
+    require_pidgin: bool = False,
 ) -> CheckResult:
     """Validate Voo's Angle JSON output."""
     if not isinstance(data, dict) or not isinstance(data.get("respond"), bool) or "angle" not in data or "test" not in data:
@@ -478,6 +545,12 @@ def check_angle(
         if test:
             must.append('A care reply has no test. Leave "test" as empty string "".')
         return CheckResult(must=must, problems=[], cleaned=cleaned)
+
+    if require_pidgin and angle and not is_pidgin_text(angle):
+        must.append(
+            "This post is in Nigerian Pidgin. Rewrite both 'angle' and 'test' in clear, simple "
+            "Nigerian Pidgin (using everyday words like dey, wey, fit, make, and no go), not standard English."
+        )
 
     if angle_type not in LENSES:
         problems.append('"angle_type" must be one lens from the list.')
@@ -525,6 +598,7 @@ def check_followup(
     allow_lavoo_terms: bool = False,
     prior_lavoo_context: str = "",
     is_explicit_voo_question: bool = False,
+    require_pidgin: bool = False,
 ) -> CheckResult:
     """Validate Voo Follow-up JSON output (supports `answer` and legacy `reply` key)."""
     if not isinstance(data, dict) or not isinstance(data.get("respond"), bool):
@@ -570,6 +644,12 @@ def check_followup(
 
     if is_care:
         return CheckResult(must=must, problems=[], cleaned=cleaned)
+
+    if require_pidgin and answer and not is_pidgin_text(answer):
+        must.append(
+            "This follow-up question is in Nigerian Pidgin. Rewrite 'answer' in clear, simple "
+            "Nigerian Pidgin (using everyday words like dey, wey, fit, make, and no go), not standard English."
+        )
 
     if reply_type and reply_type not in FOLLOWUP_TYPES:
         problems.append('"reply_type" must be one value from the allowed list.')

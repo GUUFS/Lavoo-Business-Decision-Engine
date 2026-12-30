@@ -67,6 +67,7 @@ from decision_engine.voo_checks import (
     check_weekly_insight,
     clean_visible_text,
     extract_new_amounts,
+    is_pidgin_text,
     render_template_single_pass,
     sanitize_user_tags,
     split_sentences,
@@ -628,9 +629,19 @@ def test_pidgin_prompt_mirroring_detection_and_validation():
 
     angle_prompt = community_routes.get_voo_angle_system_prompt()
     followup_prompt = community_routes.get_voo_followup_system_prompt()
-    assert "Write in the language the post used. If they wrote in Pidgin, answer in clear, simple Pidgin." in angle_prompt
-    assert "If they wrote in Pidgin, use clear, simple Pidgin" in followup_prompt
+    assert "If the post uses Nigerian Pidgin (even mixed with English business words), answer in clear, simple Pidgin." in angle_prompt
+    assert "first in simple words in the post's language" in angle_prompt
+    assert "If it uses Nigerian Pidgin (even mixed with English words), use clear, simple Pidgin" in followup_prompt
     assert "Instagram dey help new people find your bags." in angle_prompt
+
+    # Pidgin detector catches mixed-English Nigerian Pidgin and skips standard English / Lavoo Chops
+    shoe_pidgin_title = "Wetin fit help my shoe business grow"
+    shoe_pidgin_body = "I get shoe business but I dey get issuess growing my business, How I go use Lavoo grow my business?"
+    assert is_pidgin_text(f"{shoe_pidgin_title}\n{shoe_pidgin_body}") is True
+    assert is_pidgin_text("Wetin I go do\nCustomers dey price my shoes anyhow for Aba. If I no gree dem go waka.") is True
+    assert is_pidgin_text("Can I use my Chops to pay for Premium?") is False
+    assert is_pidgin_text("Omo, sales were terrible this month and I am fed up. What should I look at first?") is False
+    assert is_pidgin_text("Make it fast. Let us go get leads today.") is False
 
     # Unpunctuated Pidgin inquiry detected in fallback, while Pidgin win stays non-question
     assert community_routes._is_question_discussion(
@@ -649,7 +660,27 @@ def test_pidgin_prompt_mirroring_detection_and_validation():
         content="We don sell plenty bags this week, see how we run am",
     ) is False
 
-    # Pidgin Angle JSON passes all deterministic guards
+    # Standard English reply fails hard when require_pidgin=True
+    english_slip = check_angle(
+        {
+            "respond": True,
+            "decline_reason": "none",
+            "question_type": "direct",
+            "reasoning": "Lavoo check-up advice.",
+            "direct_answer": "Start a check-up.",
+            "obvious_answer": "Run ads.",
+            "angle_type": "constraint",
+            "angle": "Start a check-up. Share every detail on your shoe sales, customers and what you tried.\n\nLavoo builds the plan only from what you share.",
+            "test": "What three numbers from last month sales can you list now?",
+        },
+        input_text=shoe_pidgin_body,
+        allow_lavoo_terms=True,
+        require_pidgin=True,
+    )
+    assert english_slip.hard_failed
+    assert any("Nigerian Pidgin" in m for m in english_slip.must)
+
+    # Pidgin Angle JSON passes all deterministic guards with require_pidgin=True
     pidgin_angle = check_angle(
         {
             "respond": True,
@@ -669,8 +700,25 @@ def test_pidgin_prompt_mirroring_detection_and_validation():
             "test": "Out of the last ten bags wey you sell, how many buyers no get your number before?",
         },
         input_text="Abeg I dey sell bags. I wan know if make I focus on Instagram or WhatsApp status.",
+        require_pidgin=True,
     )
     assert pidgin_angle.ok, pidgin_angle.summary_reason()
+
+    # Follow-up validation rejects standard English when question is Pidgin, accepts Pidgin
+    followup_slip = check_followup(
+        {
+            "respond": True,
+            "decline_reason": "none",
+            "reply_type": "new_details",
+            "changes_original": True,
+            "reasoning": "Give next step.",
+            "care": False,
+            "answer": "Stop posting photos alone. Write the price clearly and message five people who always check your status today.",
+        },
+        input_text="Plenty people already get my number, but dem just dey view status no dey buy.",
+        require_pidgin=True,
+    )
+    assert followup_slip.hard_failed
 
     # Pidgin follow-up sharing Pidgin glue words ("dey", "wey", "make", "don") passes anti-overlap
     pidgin_followup = check_followup(
@@ -692,5 +740,83 @@ def test_pidgin_prompt_mirroring_detection_and_validation():
         prior_voo_replies=[
             "If plenty people already get your number, make you check who dey ask price and who dey silent."
         ],
+        require_pidgin=True,
     )
     assert pidgin_followup.ok, pidgin_followup.summary_reason()
+
+
+def test_pidgin_mixed_english_lavoo_question_retries_into_pidgin():
+    """Verify a Lavoo + Pidgin question rejects English on attempt 1 and succeeds in Pidgin on attempt 2."""
+    import asyncio
+
+    factory = _make_memory_session_factory()
+    db = factory()
+    try:
+        ch = CommunityChannel(slug="questions", name="Questions", description="Q")
+        db.add(ch)
+        db.commit()
+        member = _seed_user(
+            db,
+            email="shoe_builder@test.local",
+            name="Kingsley",
+            username="kingsley_shoe",
+            sub_status="active",
+            sub_plan="pro",
+        )
+        bot = community_routes.ensure_voo_bot_user(db)
+        post = CommunityDiscussion(
+            channel_id=ch.id,
+            user_id=member.id,
+            title="Wetin fit help my shoe business grow",
+            content="I get shoe business but I dey get issuess growing my business, How I go use Lavoo grow my business?",
+            post_type="questions",
+            visibility="public",
+            voo_status="scheduled",
+        )
+        db.add(post)
+        db.commit()
+        db.refresh(post)
+
+        seen_user_prompts = []
+
+        def fake_llm(system_prompt, user_prompt, mode="angle", **kwargs):
+            if mode == "question_check":
+                return json.dumps({"asks": True, "distress": False}), "grok-4.3"
+            seen_user_prompts.append(user_prompt)
+            if len(seen_user_prompts) == 1:
+                return json.dumps({
+                    "respond": True,
+                    "decline_reason": "none",
+                    "question_type": "direct",
+                    "reasoning": "Plain English slip.",
+                    "direct_answer": "Start a check-up.",
+                    "obvious_answer": "Promote your shoes.",
+                    "angle_type": "constraint",
+                    "angle": "Start a check-up. Share every detail on your shoe sales, customers and what you tried. Lavoo builds the plan only from what you share.",
+                    "test": "What three numbers from last month sales can you list now?",
+                }), "grok-4.3"
+            return json.dumps({
+                "respond": True,
+                "decline_reason": "none",
+                "question_type": "direct",
+                "reasoning": "Pidgin reply about using Lavoo check-up for shoe business.",
+                "direct_answer": "Start one Lavoo Check-up first and tell am everything about your shoe sales.",
+                "obvious_answer": "Post more shoes online.",
+                "angle_type": "constraint",
+                "angle": "Start one Lavoo check-up first, make you put real details about your shoe sales and wetin you don try.\n\nLavoo dey work only from wetin you tell am. If you show am where buyers dey stop or complain, e go help you pick one first step wey fit move sales pass guessing.",
+                "test": "Which three real numbers from your shoe sales last month you fit write inside check-up today?",
+            }), "grok-4.3"
+
+        with patch.object(community_routes, "_call_voo_llm", side_effect=fake_llm):
+            ok = asyncio.run(community_routes._process_single_voo_reply(post.id, db, voo_user=bot))
+
+        assert ok is True
+        assert len(seen_user_prompts) == 2
+        assert "Nigerian Pidgin" in seen_user_prompts[0]
+        assert "Rewrite both 'angle' and 'test' in clear, simple Nigerian Pidgin" in seen_user_prompts[1]
+        db.refresh(post)
+        assert post.voo_status == "completed"
+        reply = db.query(DiscussionReply).filter_by(id=post.voo_reply_id).first()
+        assert reply is not None and "dey work" in reply.content
+    finally:
+        db.close()
