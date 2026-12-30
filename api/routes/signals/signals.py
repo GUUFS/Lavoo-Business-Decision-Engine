@@ -26,7 +26,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy import desc, func, or_, cast, String
@@ -339,6 +339,72 @@ def _require_moderator(current_user: User) -> User:
             detail="Only moderators can author Signal posts.",
         )
     return current_user
+
+
+_SIGNAL_BOT_UA_RE = re.compile(
+    r"(?:bot|crawl|spider|slurp|mediapartners|facebookexternalhit|facebot|twitterbot|linkedinbot|whatsapp|telegrambot|discordbot|slackbot|applebot|bingpreview|googlebot|duckduckbot|yandexbot|baiduspider|semrushbot|ahrefsbot|headlesschrome|lighthouse|curl/|wget/|python-requests|undici|node-fetch)",
+    re.I,
+)
+
+
+def _is_automated_signal_request(request: Optional[Request]) -> bool:
+    """True when the request comes from a prefetch, crawler, or link-preview bot."""
+    if not request:
+        return False
+    headers = request.headers
+    if (headers.get("purpose") or "").lower() == "prefetch":
+        return True
+    sec_purpose = (headers.get("sec-purpose") or "").lower()
+    if sec_purpose.startswith("prefetch") or sec_purpose.startswith("prerender"):
+        return True
+    if (headers.get("next-router-prefetch") or "").lower() in ("1", "true"):
+        return True
+    if headers.get("x-middleware-prefetch"):
+        return True
+    ua = headers.get("user-agent") or ""
+    return bool(ua and _SIGNAL_BOT_UA_RE.search(ua))
+
+
+def _count_signal_view(
+    db: Session,
+    signal: Signal,
+    user_id: Optional[int],
+    dedupe_minutes: int = 30,
+) -> bool:
+    """
+    Record a single genuine Signal read (`view_count` + `SignalEvent`), skipping
+    author self-views and deduplicating repeat views per signed-in reader.
+    """
+    if user_id is not None:
+        if signal.author_id == user_id:
+            return False
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=dedupe_minutes)
+        recent = (
+            db.query(SignalEvent.id)
+            .filter(
+                SignalEvent.signal_id == signal.id,
+                SignalEvent.user_id == user_id,
+                SignalEvent.event_type == "view",
+                SignalEvent.created_at >= cutoff,
+            )
+            .first()
+        )
+        if recent:
+            return False
+
+    signal.view_count = (signal.view_count or 0) + 1
+    _keep_edit_date(signal)  # a counter changed, not the post
+    try:
+        with db.begin_nested():
+            db.add(SignalEvent(
+                signal_id=signal.id,
+                user_id=user_id,
+                event_type="view",
+                problem_tag=_infer_problem_tag(signal),
+            ))
+    except Exception as ev_err:
+        logger.warning(f"Signal view event log skipped: {ev_err}")
+    return True
 
 
 def _apply_capped_flag_change(
@@ -997,6 +1063,7 @@ def track_signal_event(
     payload: SignalEventRequest,
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
+    request: Request = None,
 ):
     """Record a real Signal engagement or Check-up conversion event in PostgreSQL."""
     ev_type = str(payload.event_type or "").strip().lower()
@@ -1009,6 +1076,15 @@ def track_signal_event(
 
     uid = current_user.id if isinstance(current_user, User) else None
     ptag = _normalize_problem_tag(payload.problem_tag) or _infer_problem_tag(signal)
+
+    if ev_type == "view":
+        if _is_automated_signal_request(request):
+            return {"status": "skipped", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag, "counted": False}
+        counted = _count_signal_view(db, signal, uid)
+        if counted:
+            db.commit()
+        return {"status": "success", "signal_id": signal.id, "event_type": ev_type, "problem_tag": ptag, "counted": counted}
+
     ev = SignalEvent(
         signal_id=signal.id,
         user_id=uid,
@@ -1026,14 +1102,11 @@ def get_signal_analytics(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Real PostgreSQL engagement, conversion funnel, and Voo editorial recommendations."""
+    """Shared platform-wide PostgreSQL engagement, conversion funnel, and Voo recommendations for moderators."""
     response.headers["Cache-Control"] = "no-store"
     _require_moderator(current_user)
 
     query = db.query(Signal).options(joinedload(Signal.author))
-    if not getattr(current_user, "is_admin", False):
-        query = query.filter(Signal.author_id == current_user.id)
-
     all_posts = query.order_by(desc(Signal.published_at), desc(Signal.created_at)).all()
     post_ids = [s.id for s in all_posts]
     post_id_set = set(post_ids)
@@ -1135,7 +1208,7 @@ def get_signal_analytics(
             "likes": likes_by_day[k],
             "comments": comments_by_day[k],
             "bookmarks": bookmarks_by_day[k],
-            "interactions": views_by_day[k] + likes_by_day[k] + comments_by_day[k] + bookmarks_by_day[k],
+            "interactions": likes_by_day[k] + comments_by_day[k] + bookmarks_by_day[k],
         }
         for k in day_keys
     ]
@@ -1188,6 +1261,8 @@ def get_signal_analytics(
             "problem_tag": _infer_problem_tag(s),
             "stage": _signal_stage(s),
             "status": s.status,
+            "author_name": s.author.name if s.author and s.author.name else "Lavoo",
+            "can_edit": bool(getattr(current_user, "is_admin", False) or s.author_id == current_user.id),
             "published_at": s.published_at.isoformat() if s.published_at else None,
             "read_time": s.read_time or "3 min read",
             "view_count": views_n,
@@ -1234,7 +1309,7 @@ def get_signal_analytics(
             "meta": "What to write next",
             "headline": f"Write next for {gap_topic['label']}",
             "text": (
-                f"{top_ref} is currently your strongest performer"
+                f"{top_ref} is currently the strongest performer"
                 f"{f' with {total_checkup_starts} Check-up starts attributed' if total_checkup_starts > 0 else ''}. "
                 f"\"{gap_topic['label']}\" currently has {gap_topic['count']} published pieces across {len(published_posts)} total — a high-leverage gap to cover next.{review_note}"
             ).strip(),
@@ -1311,10 +1386,13 @@ def get_signal(
     response: Response,
     db:   Session = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
+    track_view: bool = True,
+    request: Request = None,
 ):
     """
     Return a single published Signal by its ID or URL slug.
-    Increments the view counter on every successful request.
+    Increments the view counter only on genuine reader views (skipped when
+    `track_view=false`, e.g. SSR/metadata/prefetches, or for bots/prefetches).
 
     Uses optional auth (get_current_user_optional) so:
       - a logged-in visitor gets an accurate `has_liked` on their own likes
@@ -1337,21 +1415,11 @@ def get_signal(
     if not signal:
         raise HTTPException(status_code=404, detail="Signal not found.")
 
-    # Increment view count without a full model refresh
-    signal.view_count = (signal.view_count or 0) + 1
-    _keep_edit_date(signal)  # a counter changed, not the post
-    try:
-        with db.begin_nested():
-            db.add(SignalEvent(
-                signal_id=signal.id,
-                user_id=current_user.id if isinstance(current_user, User) else None,
-                event_type="view",
-                problem_tag=_infer_problem_tag(signal),
-            ))
-    except Exception as ev_err:
-        logger.warning(f"Signal view event log skipped: {ev_err}")
-    db.commit()
-    db.refresh(signal)
+    if track_view and not _is_automated_signal_request(request):
+        uid = current_user.id if isinstance(current_user, User) else None
+        if _count_signal_view(db, signal, uid):
+            db.commit()
+            db.refresh(signal)
 
     return _format_signal(
         signal,
