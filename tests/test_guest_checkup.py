@@ -655,3 +655,40 @@ def test_the_sign_up_tab_records_a_new_account_once_and_never_a_login(db):
     stage, split = _page_funnel(db)
     assert stage - before_stage == 1
     assert split["other"] - before["other"] == 1
+
+
+def test_teaser_carries_the_new_format_without_anything_hidden():
+    """The new layout on lavoo.io/checkup (owner's request, 31 December
+    2026): the problems in full, each stage's title and first Mission's name,
+    and only counts for the rest. Nothing hidden is sent."""
+    # 1. A new-format check-up (prompt v3.5) as the analyzer saves it.
+    checkup = {
+        "primary": {"title": "Nobody can find you", "body": "No listing anywhere"},
+        "secondary": {"title": "Prices are unclear", "body": "No price list"},
+        "stop": [{"title": "Stop flyers", "body": "Hidden stop reason"}, {"title": "Stop discounts", "body": "Why"}],
+        "plans": [
+            {"rank": 1, "title": "Get found", "why": "Hidden stage reason", "missions": [0, 1, 2]},
+            {"rank": 2, "title": "Win the first sale", "why": "Hidden", "missions": [3, 4]},
+            {"rank": 3, "title": "Bring them back", "why": "Hidden", "missions": [5, 6]},
+        ],
+        "missions": [{"n": i + 1, "short": f"Mission name {i + 1}", "title": f"Hidden mission line {i + 1}",
+                      "bites": [{"t": "Hidden bite", "how": "Hidden how"}], "tools": [{"name": "HiddenTool"}]}
+                     for i in range(7)],
+        "vooInsight": "Hidden insight",
+    }
+    teaser = guest_checkup.teaser_from_data({"primary_bottleneck": {"title": "Nobody can find you"}, "checkup": checkup})
+    c = teaser["checkup"]
+    # 2. The problems in full, and counts for the rest.
+    assert c["primary"] == {"title": "Nobody can find you", "body": "No listing anywhere"}
+    assert c["secondary"] == {"title": "Prices are unclear", "body": "No price list"}
+    assert (c["stop_count"], c["mission_count"]) == (2, 7)
+    # 3. Each stage: its title, its Mission count, its first Mission's name and number.
+    assert [(s["title"], s["missions"], s["first_mission"], s["first_number"]) for s in c["stages"]] == [
+        ("Get found", 3, "Mission name 1", 1), ("Win the first sale", 2, "Mission name 4", 4),
+        ("Bring them back", 2, "Mission name 6", 6)]
+    # 4. Nothing hidden: other Missions, steps, tools, reasons, things to stop, the insight.
+    sent = json.dumps(teaser)
+    for hidden in ("Hidden", "Mission name 2", "Stop flyers"):
+        assert hidden not in sent
+    # 5. No usable new-format check-up: None (the page builds the layout from the older fields).
+    assert guest_checkup.teaser_from_data({"checkup": {"primary": {"title": "x"}}})["checkup"] is None

@@ -254,6 +254,54 @@ def _mission_count(roadmap: list, action_plans: list) -> int:
     return count or len(action_plans or [])
 
 
+def _checkup_teaser(c) -> dict | None:
+    """The new-format check-up (prompt v3.5) as the visitor may see it before
+    signing up, laid out like the in-app result page (owner's request,
+    31 December 2026: "make the new changes to the lavoo.io/checkup page,
+    with the new format").
+
+    Shown: the primary problem and what else holds them back, in full; each
+    stage's title and its first Mission's name (the same rule as before: each
+    plan's title and first step, owner's decision 7 December 2026).
+    Sent only as counts: the things to stop, each stage's other Missions.
+    Never sent: why each stage matters, the Missions' steps, tools and
+    reasons, the things to stop and Voo's Insight. None if there is no
+    usable new-format check-up."""
+    # 1. A usable check-up: a primary problem, stages and Missions. An older
+    #    check-up converted for the in-app page (prompt_version "legacy") is
+    #    left out: its Missions are the plan's hidden steps, so naming even the
+    #    first one would show what stays hidden until signup. The page builds
+    #    the new layout from the older fields instead.
+    if not isinstance(c, dict) or c.get("prompt_version") == "legacy":
+        return None
+    primary = c.get("primary") if isinstance(c.get("primary"), dict) else {}
+    plans = [p for p in (c.get("plans") or []) if isinstance(p, dict)]
+    missions = [m for m in (c.get("missions") or []) if isinstance(m, dict)]
+    if not primary.get("title") or not plans or not missions:
+        return None
+    secondary = c.get("secondary") if isinstance(c.get("secondary"), dict) else {}
+
+    # 2. Each stage: its title, how many Missions, and the first one's name.
+    stages = []
+    for k, plan in enumerate(plans):
+        index = [i for i in (plan.get("missions") or []) if isinstance(i, int) and 0 <= i < len(missions)]
+        first = missions[index[0]] if index else {}
+        stages.append({
+            "rank": plan.get("rank") or k + 1,
+            "title": str(plan.get("title") or f"Stage {k + 1}"),
+            "missions": len(index),
+            "first_mission": str(first.get("short") or first.get("title") or ""),
+            "first_number": (index[0] + 1) if index else None,
+        })
+    return {
+        "primary": {"title": str(primary.get("title") or ""), "body": str(primary.get("body") or "")},
+        "secondary": {"title": str(secondary.get("title") or ""), "body": str(secondary.get("body") or "")},
+        "stop_count": len([x for x in (c.get("stop") or []) if x]),
+        "stages": stages,
+        "mission_count": len(missions),
+    }
+
+
 def teaser(analysis: BusinessAnalysis) -> dict:
     """What the visitor sees before signing up, laid out like the result page.
 
@@ -321,6 +369,9 @@ def teaser_from_data(data: dict) -> dict:
         # "Based on: what you told us and your page (...)."
         "based_on": data.get("based_on") or "",
         # 5. Behind the sign-up card: only that they exist, and how many Missions.
+        # 6. The new-format check-up, for the page's new layout (None for an
+        #    older one: the page builds the same layout from the fields above).
+        "checkup": _checkup_teaser(data.get("checkup")),
         "locked": {
             "main_priority": bool((data.get("strategic_priority") or "").strip()),
             "stop_doing": bool((data.get("what_to_stop") or "").strip()),
