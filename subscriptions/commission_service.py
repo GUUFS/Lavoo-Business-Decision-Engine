@@ -558,6 +558,8 @@ class CommissionService:
             commission.status = "reversed"
             db.flush()
             logger.info(f"[CHARGEBACK] commission={commission.id} reversed (was never paid) for subscription={subscription.id} {reason}")
+            # The referrer is told, and sees it on their Earnings page as "Refunded".
+            CommissionService._tell_referrer_of_refund(db, commission, subscription, reason, paid_out=False)
             return
 
         if commission.status in ("paid", "auto_settled"):
@@ -594,9 +596,55 @@ class CommissionService:
             )
             logger.warning(f"[CHARGEBACK] {msg}")
             CommissionService._alert_admin(f"⚠️ Commission clawback needed — subscription #{subscription.id} {reason_past}", msg)
+            # The referrer is told too: the payout already left, so it comes off their next earnings.
+            CommissionService._tell_referrer_of_refund(db, commission, subscription, reason, paid_out=True)
             return
 
         logger.info(f"[CHARGEBACK] commission={commission.id} status={commission.status} for subscription={subscription.id} {reason} — no action needed (already {commission.status})")
+
+    @staticmethod
+    def _tell_referrer_of_refund(db: Session, commission: "Commission", subscription: "Subscriptions",
+                                 reason: str, paid_out: bool) -> None:
+        """A notification for the referrer when a payment they earned on is
+        refunded or charged back: who it was, what happens to their share,
+        and that the 20 Chops for it were taken back (if they were).
+
+        The row is only added to the session (no commit here): the refund's
+        own commit saves it with everything else, or a failure drops it with
+        everything else, so a referrer is never told of a refund that did
+        not happen. Never raises: telling them must not stop the refund."""
+        from database.pg_models import ChopsAward, UserNotification
+        try:
+            # 1. Who paid, by the name the referrer already sees on Earnings.
+            referred = db.get(User, commission.referred_user_id) if commission.referred_user_id else None
+            who = ((referred.name or referred.username or "Someone you referred") if referred else "Someone you referred")
+            # 2. Their share, in the payment's currency.
+            share = f"{abs(float(commission.amount or 0)):,.2f} {(commission.currency or '').upper()}".strip()
+            what = "refunded" if reason == "refund" else "charged back by their bank"
+            # 3. What happens to the share: cancelled, or taken off the next earnings.
+            if paid_out:
+                line = f"Your {share} share was already paid to you, so it will come off your next earnings."
+            else:
+                line = f"Your {share} share on it is cancelled, so it will not be paid."
+            # 4. The referral Chops for this payment, if they were taken back.
+            chops = db.query(ChopsAward).filter(
+                ChopsAward.subscription_id == subscription.id,
+                ChopsAward.user_id == commission.user_id,
+                ChopsAward.reason == "referral_subscription",
+                ChopsAward.reversed_at.isnot(None),
+            ).first()
+            if chops is not None:
+                line += f" The {int(chops.amount or 0)} Chops you got for it were taken back."
+            # 5. The notification (saved with the refund's own commit).
+            db.add(UserNotification(
+                user_id=commission.user_id, type="referral_refund",
+                title=f"A referral payment was {'refunded' if reason == 'refund' else 'charged back'}",
+                message=f"{who}'s payment was {what}. {line}",
+                link="/l/earnings", created_at=datetime.now(timezone.utc),
+            ))
+            db.flush()
+        except Exception as e:
+            logger.warning(f"[CHARGEBACK] could not tell referrer {commission.user_id} of the refund: {e}")
 
     @staticmethod
     def _payment_money_ready(commission: "Commission", db: Session, payout_rail: str) -> "str | None":

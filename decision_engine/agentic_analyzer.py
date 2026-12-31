@@ -543,7 +543,9 @@ class AgenticAnalyzer:
                 legacy = to_legacy(partial)
                 await preview_callback({**{k: legacy[k] for k in (
                     "primary_bottleneck", "secondary_constraints", "action_plans",
-                    "strategic_priority", "what_to_stop")}, "execution_roadmap": [], "based_on": based_on})
+                    "strategic_priority", "what_to_stop")}, "execution_roadmap": [], "based_on": based_on,
+                    # The new-format check-up too, so the ad page shows its new layout at once.
+                    "checkup": partial})
 
         # 5. Step 6b: Voo's Insight (NVIDIA), at the same time as Step 7.
         past_insights: list = []

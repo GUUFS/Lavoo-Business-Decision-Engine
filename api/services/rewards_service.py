@@ -61,6 +61,12 @@ CURRENCY_META: Dict[str, Dict[str, Any]] = {
 
 PAID_COMMISSION_STATUSES = ("paid", "auto_settled")
 PENDING_COMMISSION_STATUSES = ("pending", "processing", "approved")
+# A refund or chargeback (subscriptions/commission_service.py
+# reverse_commission_for_subscription): an unpaid share is "reversed"; a paid
+# one becomes "clawed_back" with a negative "clawback" row beside it.
+REFUNDED_COMMISSION_STATUSES = ("reversed", "clawed_back", "clawback")
+# A payment that was given back (refund) or taken back by the bank (dispute).
+REFUNDED_SUBSCRIPTION_STATUSES = ("refunded", "disputed")
 
 MOMENTUM_RULES: List[Dict[str, Any]] = [
     {"key": "chops", "label": "Chops earned", "per": 0.1, "big": "+1", "text": "for every 10 Chops you earn"},
@@ -143,13 +149,27 @@ def _format_plan_label(period: Optional[str], tier: Optional[str]) -> str:
 
 
 def _commission_status_bucket(status: Optional[str]) -> str:
-    """Map database Commission.status values into UI buckets ('paid' | 'pending' | 'missed')."""
+    """Map database Commission.status values into UI buckets
+    ('paid' | 'pending' | 'refunded' | 'missed')."""
     st = (status or "").strip().lower()
+    # A refunded payment says so: it is not a month the referral skipped.
+    if st in REFUNDED_COMMISSION_STATUSES:
+        return "refunded"
     if st in PAID_COMMISSION_STATUSES:
         return "paid"
     if st in PENDING_COMMISSION_STATUSES:
         return "pending"
     return "missed"
+
+
+def _payment_cell(sub: Optional[Subscriptions], comm: Optional[Commission]) -> str:
+    """One month of a referral's strip: the commission's state, or (with no
+    commission) 'refunded' for a payment that was given back, else 'paid'."""
+    if comm is not None:
+        return _commission_status_bucket(comm.status)
+    if sub is not None and (sub.status or "").lower() in REFUNDED_SUBSCRIPTION_STATUSES:
+        return "refunded"
+    return "paid"
 
 
 def _build_invite_strip(
@@ -163,7 +183,7 @@ def _build_invite_strip(
     now: datetime,
 ) -> Tuple[List[str], bool, List[Dict[str, Any]]]:
     """
-    Build the 6-cell progress strip ('paid' | 'pending' | 'missed' | 'future'),
+    Build the 6-cell progress strip ('paid' | 'pending' | 'refunded' | 'missed' | 'future'),
     yearly flag, and any synthesized missed-month ledger events for one referral.
     """
     if not paid_subs and not commissions:
@@ -177,21 +197,21 @@ def _build_invite_strip(
     # Yearly payment covers 12 months and earns once upfront.
     if first_period == "yearly" and len(paid_subs) <= 1:
         first_comm = comm_by_sub_id.get(paid_subs[0].id) if paid_subs else (commissions[0] if commissions else None)
-        cell = _commission_status_bucket(first_comm.status) if first_comm else "paid"
+        cell = _payment_cell(paid_subs[0] if paid_subs else None, first_comm)
         return [cell], True, []
 
     if via_staff_pool:
         cells = []
         for sub in paid_subs[:EARNING_WINDOW_MONTHS]:
             comm = comm_by_sub_id.get(sub.id)
-            cells.extend([_commission_status_bucket(comm.status) if comm else "paid"] * min(3, months_covered(sub.subscription_plan)))
+            cells.extend([_payment_cell(sub, comm)] * min(3, months_covered(sub.subscription_plan)))
         cells = (cells + ["future"] * EARNING_WINDOW_MONTHS)[:EARNING_WINDOW_MONTHS]
         return cells, False, []
 
     # Starter referrers only earn on the referral's first payment, once.
     if referrer_tier_now == "starter" and len(commissions) <= 1 and len(paid_subs) <= 1:
         comm = comm_by_sub_id.get(paid_subs[0].id) if paid_subs else (commissions[0] if commissions else None)
-        cell = _commission_status_bucket(comm.status) if comm else "paid"
+        cell = _payment_cell(paid_subs[0] if paid_subs else None, comm)
         return [cell], False, []
 
     first_dt = _as_utc(paid_subs[0].created_at) if paid_subs else _as_utc(commissions[0].created_at)
@@ -203,7 +223,7 @@ def _build_invite_strip(
         for sub in paid_subs:
             comm = comm_by_sub_id.get(sub.id)
             span = months_covered(sub.subscription_plan)
-            st = _commission_status_bucket(comm.status) if comm else "paid"
+            st = _payment_cell(sub, comm)
             cells.extend([st] * span)
             if len(cells) >= EARNING_WINDOW_MONTHS:
                 break
@@ -235,7 +255,7 @@ def _build_invite_strip(
                 continue
             slot_idx = min(EARNING_WINDOW_MONTHS - 1, max(0, (sub_dt.year - first_dt.year) * 12 + (sub_dt.month - first_dt.month)))
 
-        st = _commission_status_bucket(comm.status) if comm else "paid"
+        st = _payment_cell(sub, comm)
         for offset in range(span):
             if slot_idx + offset < EARNING_WINDOW_MONTHS and slots[slot_idx + offset] is None:
                 slots[slot_idx + offset] = st
@@ -273,18 +293,33 @@ def _safe_recent_chops_events(db: Session, user_id: int, limit: int = 12) -> Lis
     try:
         awards = (
             db.query(ChopsAward)
-            .filter(ChopsAward.user_id == user_id, ChopsAward.reversed_at.is_(None))
+            .filter(ChopsAward.user_id == user_id)
             .order_by(ChopsAward.created_at.desc())
             .limit(limit)
             .all()
         )
         for row in awards:
-            events.append({
-                "id": f"award_{row.id}",
-                "reason": reason_labels.get(row.reason, row.note or row.reason.replace("_", " ").title()),
-                "amount": int(row.amount or 0),
-                "date": (_as_utc(row.created_at) or datetime.now(timezone.utc)).isoformat(),
-            })
+            label = reason_labels.get(row.reason, row.note or row.reason.replace("_", " ").title())
+            amount = int(row.amount or 0)
+            created = (_as_utc(row.created_at) or datetime.now(timezone.utc)).isoformat()
+            # A row written as a take-back (negative): one line, as it is.
+            if amount < 0:
+                events.append({"id": f"award_{row.id}", "reason": f"Taken back: {label}", "amount": amount,
+                               "date": created, "taken_back": True})
+                continue
+            # 1. The award as it was given.
+            events.append({"id": f"award_{row.id}", "reason": label, "amount": amount, "date": created})
+            # 2. Taken back after a refund or chargeback: its own line, so the
+            #    balance going down is explained (it used to vanish silently).
+            if row.reversed_at is not None:
+                why = "the payment was charged back" if (row.reversed_reason or "") == "dispute" else "the payment was refunded"
+                events.append({
+                    "id": f"award_{row.id}_back",
+                    "reason": f"Taken back: {label} ({why})",
+                    "amount": -amount,
+                    "date": (_as_utc(row.reversed_at) or datetime.now(timezone.utc)).isoformat(),
+                    "taken_back": True,
+                })
     except Exception:
         pass
 
@@ -442,7 +477,7 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
             db.query(Subscriptions)
             .filter(
                 Subscriptions.user_id.in_(ref_user_ids),
-                Subscriptions.status.in_(PAID_SUBSCRIPTION_STATUSES),
+                Subscriptions.status.in_(tuple(PAID_SUBSCRIPTION_STATUSES) + REFUNDED_SUBSCRIPTION_STATUSES),
             )
             .order_by(Subscriptions.created_at.asc())
             .all()
@@ -450,8 +485,11 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
         for s_row in sub_rows:
             subs_by_user[s_row.user_id].append(s_row)
 
+    # The commission earned on each payment (a clawback row is the refund's
+    # bookkeeping, never the payment's own commission).
     comm_by_sub_id: Dict[int, Commission] = {
-        c.subscription_id: c for c in commissions if c.subscription_id is not None
+        c.subscription_id: c for c in commissions
+        if c.subscription_id is not None and (c.status or "").lower() != "clawback"
     }
     comms_by_ref_user: Dict[int, List[Commission]] = defaultdict(list)
     for c in sorted(commissions, key=lambda row: _as_utc(row.created_at) or now):
@@ -505,6 +543,8 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
         )
 
         ref_name = ru.name or ru.username or (ru.email.split("@")[0] if ru.email else "Member")
+        # Payments of theirs that were given back (refund or chargeback).
+        refunded_payments = sum(1 for s_row in user_subs if (s_row.status or "").lower() in REFUNDED_SUBSCRIPTION_STATUSES)
         paying_invites.append({
             "id": ref.id,
             "user_id": ru.id,
@@ -519,6 +559,7 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
             "months_total": 1 if len(strip) == 1 and (is_yearly or commission_tier == "starter") else EARNING_WINDOW_MONTHS,
             "via_staff_pool": bool(getattr(ref, "via_staff_pool", False)),
             "joined_at": (_as_utc(ref.created_at) or now).isoformat(),
+            "refunded_payments": refunded_payments,
         })
 
         for idx, mevent in enumerate(missed_events):
@@ -540,7 +581,7 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
             })
 
     # 5. Per-currency aggregates (home currency always included + every currency with commissions/paying invites)
-    totals_by_cur: Dict[str, Dict[str, float]] = defaultdict(lambda: {"paid": 0.0, "pending": 0.0, "total": 0.0})
+    totals_by_cur: Dict[str, Dict[str, float]] = defaultdict(lambda: {"paid": 0.0, "pending": 0.0, "total": 0.0, "refunded": 0.0})
     for c in commissions:
         code = (c.currency or home_currency).upper()
         amt = float(c.amount or 0)
@@ -551,6 +592,9 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
         elif bucket == "pending":
             totals_by_cur[code]["pending"] += amt
             totals_by_cur[code]["total"] += amt
+        elif bucket == "refunded" and (c.status or "").lower() != "clawback":
+            # The share that was lost to a refund (its clawback row is the same money).
+            totals_by_cur[code]["refunded"] += amt
         if c.referred_user_id:
             currencies_paying_users[code].add(c.referred_user_id)
 
@@ -562,7 +606,7 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
     currencies = []
     for code in relevant_codes:
         meta = _currency_meta(code)
-        t_cur = totals_by_cur.get(code, {"paid": 0.0, "pending": 0.0, "total": 0.0})
+        t_cur = totals_by_cur.get(code, {"paid": 0.0, "pending": 0.0, "total": 0.0, "refunded": 0.0})
         decimals = meta["decimals"]
         currencies.append({
             "code": meta["code"],
@@ -573,6 +617,7 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
             "total": round(t_cur["total"], decimals),
             "paid": round(t_cur["paid"], decimals),
             "pending": round(t_cur["pending"], decimals),
+            "refunded": round(t_cur.get("refunded", 0.0), decimals),
         })
 
     # 6. Month-by-month tiles + payment rows
@@ -594,7 +639,19 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
         rate_val = float(c.commission_rate or commission_rate)
         is_pool = bool(c.referred_user_id and ref_lookup.get(c.referred_user_id))
 
-        if is_pool:
+        status_now = (c.status or "").lower()
+        refund_kind = None
+        if status_now == "clawback":
+            # The refund of a share already paid out: it comes off the next earnings.
+            refund_kind = "taken_back"
+            what = "Refunded after it was paid to you. Taken off your next earnings"
+        elif status_now == "clawed_back":
+            refund_kind = "paid_then_refunded"
+            what = f"{p_label} · Paid to you, then the payment was refunded"
+        elif status_now == "reversed":
+            refund_kind = "cancelled"
+            what = f"{p_label} · The payment was refunded, so this share is cancelled"
+        elif is_pool:
             what = f"{p_label} · Staff pool ({int(round(rate_val))}%)"
         elif "yearly" in p_label.lower():
             what = f"{p_label} · Your share of the whole year, at once"
@@ -617,6 +674,8 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
             "amount": float(c.amount or 0),
             "status": _commission_status_bucket(c.status),
             "rate": int(round(rate_val)),
+            # cancelled | paid_then_refunded | taken_back (refunded rows only).
+            "refund_kind": refund_kind,
         })
 
     all_events = ledger_rows + synthesized_missed_rows
@@ -645,7 +704,7 @@ def compute_rewards_overview(db: Session, user: User) -> Dict[str, Any]:
         cur_totals: Dict[str, float] = defaultdict(float)
         has_pending = False
         for item in rows_for_month:
-            if item["status"] == "missed":
+            if item["status"] in ("missed", "refunded"):
                 continue
             cur_totals[item["currency"]] += float(item["amount"])
             if item["status"] == "pending":
